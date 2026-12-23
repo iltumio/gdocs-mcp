@@ -36,6 +36,33 @@ pub fn payload_headers(msg: &Value) -> Option<&[Value]> {
         .map(Vec::as_slice)
 }
 
+/// Rejects values that would end their header line early: a line break in a
+/// subject or recipient adds headers of its own, such as a hidden `Bcc`.
+fn reject_header_injection<'a>(
+    field: &str,
+    values: impl IntoIterator<Item = &'a String>,
+) -> ToolResult<()> {
+    if values
+        .into_iter()
+        .any(|v| v.chars().any(|c| c.is_control() && c != '\t'))
+    {
+        return Err(ToolError::user(format!(
+            "{field} must be a single line: line breaks and control characters are not allowed."
+        )));
+    }
+    Ok(())
+}
+
+/// Puts a header copied from an existing message (written by its sender) on one line.
+fn single_line(value: &str) -> String {
+    value
+        .split(|c: char| c.is_control())
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// RFC 2047 encoded-word for any non-ASCII content in headers.
 pub fn encode_header(value: &str) -> String {
     if value.is_ascii() {
@@ -140,12 +167,12 @@ pub fn build_mime_message(opts: &MimeMessageOptions<'_>) -> String {
     if let Some(irt) = opts.in_reply_to
         && !irt.is_empty()
     {
-        lines.push(format!("In-Reply-To: {irt}"));
+        lines.push(format!("In-Reply-To: {}", single_line(irt)));
     }
     if let Some(refs) = opts.references
         && !refs.is_empty()
     {
-        lines.push(format!("References: {refs}"));
+        lines.push(format!("References: {}", single_line(refs)));
     }
     lines.push(String::new());
 
@@ -308,7 +335,7 @@ pub struct PreparedMimeRequest {
 }
 
 pub enum ComposeError {
-    Attachment(ToolError),
+    Invalid(ToolError),
     Api(GoogleApiError),
 }
 
@@ -321,13 +348,18 @@ pub async fn prepare_mime_request(
     args: &DraftRequestArgs,
     is_remote: bool,
 ) -> Result<PreparedMimeRequest, ComposeError> {
-    // Before any Gmail call, so a rejected path costs no request.
+    // Before any Gmail call, so a rejected value costs no request.
+    reject_header_injection("to", &args.to)
+        .and_then(|()| reject_header_injection("cc", args.cc.iter().flatten()))
+        .and_then(|()| reject_header_injection("bcc", args.bcc.iter().flatten()))
+        .and_then(|()| reject_header_injection("subject", [&args.subject]))
+        .map_err(ComposeError::Invalid)?;
     let files = match args.attachments.as_deref() {
         Some(paths) if !paths.is_empty() => {
-            let roots = parse_attachment_roots(None, is_remote).map_err(ComposeError::Attachment)?;
+            let roots = parse_attachment_roots(None, is_remote).map_err(ComposeError::Invalid)?;
             load_attachments(paths, &roots)
                 .await
-                .map_err(ComposeError::Attachment)?
+                .map_err(ComposeError::Invalid)?
         }
         _ => Vec::new(),
     };
@@ -757,5 +789,40 @@ pub fn pretty_json(value: &Value) -> ToolResult<String> {
 pub fn copy_if_present(dst: &mut Map<String, Value>, src: &Value, key: &str) {
     if let Some(val) = src.get(key) {
         dst.insert(key.to_string(), val.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_breaks_in_headers_are_rejected() {
+        for bad in ["hi\r\nBcc: evil@x.y", "hi\nBcc: evil@x.y", "hi\rx", "é\n", "a\0b"] {
+            assert!(
+                reject_header_injection("subject", [&bad.to_string()]).is_err(),
+                "{bad:?}"
+            );
+        }
+        for ok in ["", "Ciao, è tutto ok 👋", "tab\tis fine"] {
+            assert!(reject_header_injection("subject", [&ok.to_string()]).is_ok());
+        }
+    }
+
+    #[test]
+    fn reply_headers_from_other_messages_stay_on_one_line() {
+        let mime = build_mime_message(&MimeMessageOptions {
+            to: &["a@x.y".to_string()],
+            cc: None,
+            bcc: None,
+            subject: "s",
+            body: "b",
+            in_reply_to: Some("<1@x>\r\nBcc: evil@x.y"),
+            references: Some("<0@x>\r\n <1@x>"),
+            attachments: &[],
+        });
+        assert!(mime.contains("\r\nIn-Reply-To: <1@x> Bcc: evil@x.y\r\n"));
+        assert!(mime.contains("\r\nReferences: <0@x> <1@x>\r\n"));
+        assert!(!mime.contains("\r\nBcc:"));
     }
 }

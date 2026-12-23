@@ -213,6 +213,23 @@ impl DriveApi {
             .await
     }
 
+    pub async fn permissions_delete(
+        &self,
+        file_id: &str,
+        permission_id: &str,
+        query: &[(&str, String)],
+    ) -> ApiResult<Value> {
+        let url = format!(
+            "{}/drive/v3/files/{}/permissions/{}",
+            self.client.endpoints.drive,
+            url_encode_segment(file_id),
+            url_encode_segment(permission_id)
+        );
+        self.client
+            .request_json(Method::DELETE, &url, query, None)
+            .await
+    }
+
     pub async fn comments_list(
         &self,
         file_id: &str,

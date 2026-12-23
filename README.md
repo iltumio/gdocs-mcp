@@ -50,7 +50,8 @@ Optional environment variables:
 - `MCP_TOOL_GROUPS=docs,drive,sheets` — enable only specific tool groups (`docs`, `drive`, `sheets`, `utils`, `gmail`, `calendar`, `script`, or `all`)
 - `GOOGLE_MCP_PROFILE=work` — isolate OAuth tokens per account profile
 - `SERVICE_ACCOUNT_PATH=/path/to/sa.json` + `GOOGLE_IMPERSONATE_USER=user@domain.com` — service account auth
-- `MCP_DOWNLOAD_ROOTS=/path/to/dir` — allowed roots for `downloadFile` / `downloadMessageAttachment`
+- `GOOGLE_DOCS_MCP_DOWNLOAD_ROOTS=/path/to/dir` — allowed roots for `downloadFile` / `downloadMessageAttachment`
+- `GMAIL_ATTACHMENT_ROOTS=/path/to/dir` — directories email attachments may be read from (attachments are refused while unset)
 
 ### 3. Run as remote Streamable HTTP server
 
@@ -66,7 +67,7 @@ PORT=8080 \
 Optional:
 - `MCP_STATELESS=true` — disable in-memory session tracking for serverless deployments
 - `ALLOWED_DOMAINS=example.com` — restrict access by Google Workspace `hd` claim
-- `TOKEN_ENCRYPTION_KEY=...` — stable AES-256-GCM key for swapped OAuth tokens
+- `TOKEN_ENCRYPTION_KEY=...` — stable AES-256-GCM key for swapped OAuth tokens and client registrations
 
 ## Testing
 

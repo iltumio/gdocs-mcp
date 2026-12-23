@@ -31,8 +31,7 @@ struct PendingAuthTransaction {
     client_id: String,
     client_redirect_uri: String,
     client_state: Option<String>,
-    code_challenge: Option<String>,
-    code_challenge_method: Option<String>,
+    code_challenge: String,
     created_at: Instant,
 }
 
@@ -40,8 +39,7 @@ struct PendingAuthTransaction {
 struct IssuedAuthCode {
     client_id: String,
     redirect_uri: String,
-    code_challenge: Option<String>,
-    code_challenge_method: Option<String>,
+    code_challenge: String,
     upstream: UpstreamTokens,
     expires_at: Instant,
 }
@@ -52,11 +50,35 @@ struct StoredSwappedToken {
     expires_at: Instant,
 }
 
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
+/// A client registration. It travels encrypted inside the `client_id` itself, so
+/// it needs no storage and survives restarts when `TOKEN_ENCRYPTION_KEY` is set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct RegisteredClient {
-    client_id: String,
     redirect_uris: Vec<String>,
+}
+
+const CLIENT_ID_PREFIX: &str = "mcp_";
+
+fn is_loopback(url: &url::Url) -> bool {
+    url.scheme() == "http"
+        && matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]")
+        )
+}
+
+/// Exact match, except that loopback redirects may use any port (RFC 8252 §7.3).
+fn redirect_matches(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    let (Ok(mut a), Ok(mut b)) = (url::Url::parse(registered), url::Url::parse(requested)) else {
+        return false;
+    };
+    if !is_loopback(&a) || !is_loopback(&b) {
+        return false;
+    }
+    a.set_port(None).is_ok() && b.set_port(None).is_ok() && a == b
 }
 
 /// Pure-Rust MCP OAuth 2.1 Proxy matching upstream FastMCP OAuthProxy + offline access.
@@ -64,10 +86,8 @@ pub struct OAuthProxy {
     pub http: reqwest::Client,
     pub base_url: String,
     pub secrets: ClientSecrets,
-    pub allowed_redirect_patterns: Vec<String>,
     pub access_token_ttl: Duration,
     encryption_key: [u8; 32],
-    clients: Mutex<HashMap<String, RegisteredClient>>,
     transactions: Mutex<HashMap<String, PendingAuthTransaction>>,
     auth_codes: Mutex<HashMap<String, IssuedAuthCode>>,
     tokens: Mutex<HashMap<String, StoredSwappedToken>>,
@@ -91,24 +111,13 @@ impl OAuthProxy {
         }
 
         let base_trimmed = base_url.trim_end_matches('/').to_string();
-        let allowed_redirect_patterns = vec![
-            "http://localhost:*".to_string(),
-            "http://127.0.0.1:*".to_string(),
-            format!("{base_trimmed}/*"),
-            "cursor://*".to_string(),
-            "https://claude.ai/*".to_string(),
-            "https://claude.com/*".to_string(),
-            "claude://*".to_string(),
-        ];
 
         Self {
             http,
             base_url: base_trimmed,
             secrets,
-            allowed_redirect_patterns,
             access_token_ttl: Duration::from_secs(2_592_000), // 30 days
             encryption_key,
-            clients: Mutex::new(HashMap::new()),
             transactions: Mutex::new(HashMap::new()),
             auth_codes: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
@@ -124,7 +133,7 @@ impl OAuthProxy {
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
-            "code_challenge_methods_supported": ["S256", "plain"],
+            "code_challenge_methods_supported": ["S256"],
             "scopes_supported": REMOTE_SCOPES,
         })
     }
@@ -138,14 +147,43 @@ impl OAuthProxy {
         })
     }
 
+    /// Whether authorization codes may be sent to `uri`. Works on the parsed URL:
+    /// a string prefix would let `http://localhost:x@evil.example/` through.
     fn is_redirect_allowed(&self, uri: &str) -> bool {
-        self.allowed_redirect_patterns.iter().any(|pat| {
-            if let Some(prefix) = pat.strip_suffix('*') {
-                uri.starts_with(prefix)
-            } else {
-                uri == pat
+        let Ok(url) = url::Url::parse(uri) else {
+            return false;
+        };
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || url.cannot_be_a_base()
+        {
+            return false;
+        }
+        match url.scheme() {
+            "cursor" | "claude" => return true,
+            "https"
+                if matches!(url.host_str(), Some("claude.ai" | "claude.com"))
+                    && url.port().is_none() =>
+            {
+                return true;
             }
+            _ if is_loopback(&url) => return true,
+            _ => {}
+        }
+        url::Url::parse(&format!("{}/", self.base_url)).is_ok_and(|base| {
+            matches!(url.scheme(), "http" | "https")
+                && url.origin() == base.origin()
+                && url.path().starts_with(base.path())
         })
+    }
+
+    fn issue_client_id(&self, client: &RegisteredClient) -> Option<String> {
+        Some(format!("{CLIENT_ID_PREFIX}{}", self.encrypt_json(client)?))
+    }
+
+    fn load_client(&self, client_id: &str) -> Option<RegisteredClient> {
+        self.decrypt_json(client_id.strip_prefix(CLIENT_ID_PREFIX)?)
     }
 
     fn encrypt_json<T: Serialize>(&self, val: &T) -> Option<String> {
@@ -158,13 +196,10 @@ impl OAuthProxy {
     }
 
     fn decrypt_json<T: for<'de> Deserialize<'de>>(&self, blob: &str) -> Option<T> {
-        if blob.len() < 24 + 32 {
-            return None;
-        }
-        let iv = hex::decode(&blob[..24]).ok()?;
-        let ct = hex::decode(&blob[24..]).ok()?;
+        let bytes = hex::decode(blob).ok()?;
+        let (iv, ct) = bytes.split_at_checked(12)?;
         let cipher = Aes256Gcm::new_from_slice(&self.encryption_key).ok()?;
-        let pt = cipher.decrypt(Nonce::from_slice(&iv), ct.as_ref()).ok()?;
+        let pt = cipher.decrypt(Nonce::from_slice(iv), ct).ok()?;
         serde_json::from_slice(&pt).ok()
     }
 
@@ -236,17 +271,15 @@ pub async fn register_client_handler(
             .into_response();
     }
 
-    let mut id_bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut id_bytes);
-    let client_id = format!("mcp_{}", hex::encode(id_bytes));
-
-    proxy.clients.lock().unwrap().insert(
-        client_id.clone(),
-        RegisteredClient {
-            client_id: client_id.clone(),
-            redirect_uris: body.redirect_uris.clone(),
-        },
-    );
+    let Some(client_id) = proxy.issue_client_id(&RegisteredClient {
+        redirect_uris: body.redirect_uris.clone(),
+    }) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "server_error" })),
+        )
+            .into_response();
+    };
 
     (
         StatusCode::CREATED,
@@ -275,9 +308,32 @@ pub async fn authorize_handler(
     State(proxy): State<std::sync::Arc<OAuthProxy>>,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
-    if !proxy.is_redirect_allowed(&q.redirect_uri) {
+    // None of these errors may redirect: the redirect URI is not trusted yet.
+    let Some(client) = proxy.load_client(&q.client_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Unknown client_id. Register the client again.",
+        )
+            .into_response();
+    };
+    if !proxy.is_redirect_allowed(&q.redirect_uri)
+        || !client
+            .redirect_uris
+            .iter()
+            .any(|registered| redirect_matches(registered, &q.redirect_uri))
+    {
         return (StatusCode::BAD_REQUEST, "Redirect URI not allowed").into_response();
     }
+    let code_challenge = match (q.code_challenge, q.code_challenge_method.as_deref()) {
+        (Some(challenge), Some("S256")) if !challenge.is_empty() => challenge,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "PKCE is required: send code_challenge with code_challenge_method=S256",
+            )
+                .into_response();
+        }
+    };
 
     let mut state_bytes = [0u8; 24];
     rand::thread_rng().fill_bytes(&mut state_bytes);
@@ -293,8 +349,7 @@ pub async fn authorize_handler(
                 client_id: q.client_id,
                 client_redirect_uri: q.redirect_uri,
                 client_state: q.state,
-                code_challenge: q.code_challenge,
-                code_challenge_method: q.code_challenge_method,
+                code_challenge,
                 created_at: now,
             },
         );
@@ -377,7 +432,6 @@ pub async fn callback_handler(
                 client_id: txn.client_id,
                 redirect_uri: txn.client_redirect_uri,
                 code_challenge: txn.code_challenge,
-                code_challenge_method: txn.code_challenge_method,
                 upstream: UpstreamTokens {
                     access_token,
                     refresh_token: token_res.refresh_token,
@@ -409,17 +463,9 @@ pub struct TokenRequestForm {
     pub refresh_token: Option<String>,
 }
 
-fn verify_pkce(challenge: &str, method: Option<&str>, verifier: Option<&str>) -> bool {
-    let Some(v) = verifier else {
-        return false;
-    };
-    match method.unwrap_or("plain") {
-        "S256" => {
-            let digest = Sha256::digest(v.as_bytes());
-            URL_SAFE_NO_PAD.encode(digest) == challenge
-        }
-        _ => v == challenge,
-    }
+/// PKCE check, S256 only.
+fn verify_pkce(challenge: &str, verifier: Option<&str>) -> bool {
+    verifier.is_some_and(|v| URL_SAFE_NO_PAD.encode(Sha256::digest(v.as_bytes())) == challenge)
 }
 
 pub async fn token_handler(
@@ -473,13 +519,7 @@ pub async fn token_handler(
                     .into_response();
             }
 
-            if let Some(ref challenge) = entry.code_challenge
-                && !verify_pkce(
-                    challenge,
-                    entry.code_challenge_method.as_deref(),
-                    form.code_verifier.as_deref(),
-                )
-            {
+            if !verify_pkce(&entry.code_challenge, form.code_verifier.as_deref()) {
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(json!({ "error": "invalid_grant", "error_description": "PKCE verification failed" })),
@@ -534,6 +574,92 @@ pub async fn token_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn proxy(key: Option<&str>) -> OAuthProxy {
+        OAuthProxy::new(
+            reqwest::Client::new(),
+            "https://mcp.example.com/app/".to_string(),
+            ClientSecrets {
+                client_id: "cid".to_string(),
+                client_secret: "csec".to_string(),
+            },
+            key.map(ToString::to_string),
+        )
+    }
+
+    #[test]
+    fn redirect_allowlist_checks_the_real_host() {
+        let proxy = proxy(None);
+        for ok in [
+            "http://localhost:1234/cb",
+            "http://127.0.0.1:1/cb",
+            "http://[::1]:8080/cb",
+            "https://claude.ai/api/mcp/auth_callback",
+            "https://claude.com/api/mcp/auth_callback",
+            "cursor://anysphere.cursor-retrieval/oauth/callback",
+            "claude://oauth/callback",
+            "https://mcp.example.com/app/cb",
+        ] {
+            assert!(proxy.is_redirect_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://localhost:x@evil.example/cb",
+            "http://localhost:80@evil.example/cb",
+            "http://user@localhost:80/cb",
+            "http://localhost.evil.example/cb",
+            "https://claude.ai@evil.example/cb",
+            "https://claude.ai.evil.example/cb",
+            "https://claude.ai:8443/cb",
+            "http://claude.ai/cb",
+            "https://mcp.example.com/other",
+            "https://mcp.example.com/app/../other",
+            "https://mcp.example.com:444/app/cb",
+            "https://evil.example/https://claude.ai/",
+            "http://localhost:1234/cb#frag",
+            "claude:opaque",
+            "javascript:alert(1)",
+            "/relative",
+            "",
+        ] {
+            assert!(!proxy.is_redirect_allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn registered_redirects_match_exactly_except_loopback_port() {
+        let m = redirect_matches;
+        assert!(m("https://claude.ai/cb", "https://claude.ai/cb"));
+        assert!(!m("https://claude.ai/cb", "https://claude.ai/other"));
+        assert!(m("http://localhost:1/cb", "http://localhost:2/cb"));
+        assert!(!m("http://localhost:1/cb", "http://localhost:2/other"));
+        assert!(!m("http://localhost:1/cb", "http://127.0.0.1:1/cb"));
+    }
+
+    #[test]
+    fn client_ids_survive_restarts_and_cannot_be_forged() {
+        let client = RegisteredClient {
+            redirect_uris: vec!["https://claude.ai/cb".to_string()],
+        };
+        let id = proxy(Some("k")).issue_client_id(&client).unwrap();
+        assert_eq!(
+            proxy(Some("k")).load_client(&id).unwrap().redirect_uris,
+            client.redirect_uris
+        );
+        assert!(proxy(Some("other")).load_client(&id).is_none());
+        for forged in ["", "mcp_", "mcp_00", "mcp_€€€€€€€€€€€€€€€€€€€€", "abc"] {
+            assert!(proxy(Some("k")).load_client(forged).is_none(), "{forged}");
+        }
+    }
+
+    #[test]
+    fn pkce_verifier_is_mandatory() {
+        // Test vector from RFC 7636, appendix B.
+        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert!(verify_pkce(challenge, Some(verifier)));
+        assert!(!verify_pkce(challenge, Some(challenge)));
+        assert!(!verify_pkce(challenge, None));
+    }
 
     #[test]
     fn upstream_authorize_url_includes_offline_and_consent() {

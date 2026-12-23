@@ -1204,12 +1204,37 @@ pub async fn insert_inline_image(
     .await
 }
 
-pub async fn upload_image_to_drive(
-    drive: &DriveApi,
-    local_file_path: &str,
-    parent_folder_id: Option<&str>,
-    skip_public_sharing: bool,
-) -> ToolResult<String> {
+/// Google Docs refuses larger images.
+const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
+
+pub struct LocalImage {
+    pub name: String,
+    pub mime_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// Image type from the file's content. The extension proves nothing: any secret
+/// can be called `.png`.
+fn sniff_image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if bytes.starts_with(b"BM") && bytes.get(6..10) == Some(&[0; 4]) {
+        Some("image/bmp")
+    } else {
+        None
+    }
+}
+
+/// Reads a local image, refusing anything outside the working directory or that
+/// is not an image. The path may come from a prompt injection, and the file is
+/// about to leave this machine.
+pub async fn load_local_image(local_file_path: &str) -> ToolResult<LocalImage> {
     let path = Path::new(local_file_path);
     if !path.exists() {
         return Err(ToolError::user(format!(
@@ -1228,32 +1253,46 @@ pub async fn upload_image_to_drive(
         ));
     }
 
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("image");
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let mime_type = match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        _ => "application/octet-stream",
-    };
+    let info = std::fs::metadata(&resolved)
+        .map_err(|e| ToolError::user(format!("Failed to read image file: {e}")))?;
+    if !info.is_file() {
+        return Err(ToolError::user(format!(
+            "Not a regular file: {local_file_path}"
+        )));
+    }
+    if info.len() > MAX_IMAGE_BYTES {
+        return Err(ToolError::user("Image file is larger than 50 MB."));
+    }
 
     let bytes = tokio::fs::read(&resolved)
         .await
         .map_err(|e| ToolError::user(format!("Failed to read image file: {e}")))?;
+    let mime_type = sniff_image_type(&bytes).ok_or_else(|| {
+        ToolError::user(format!(
+            "Not a supported image: {local_file_path}. Its content must be PNG, JPEG, GIF, WebP or BMP."
+        ))
+    })?;
 
+    Ok(LocalImage {
+        name: path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image")
+            .to_string(),
+        mime_type,
+        bytes,
+    })
+}
+
+/// Uploads an image to Drive, private to the user, and returns its file ID.
+pub async fn upload_image_to_drive(
+    drive: &DriveApi,
+    image: &LocalImage,
+    parent_folder_id: Option<&str>,
+) -> ToolResult<String> {
     let mut metadata = json!({
-        "name": file_name,
-        "mimeType": mime_type
+        "name": image.name,
+        "mimeType": image.mime_type
     });
     if let Some(pid) = parent_folder_id {
         metadata["parents"] = json!([pid]);
@@ -1266,43 +1305,77 @@ pub async fn upload_image_to_drive(
                 ("supportsAllDrives", "true".to_string()),
             ],
             &metadata,
-            mime_type,
-            &bytes,
+            image.mime_type,
+            &image.bytes,
         )
         .await?;
 
-    let file_id = upload_resp
+    upload_resp
         .get("id")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| ToolError::internal("Failed to upload image to Drive - no file ID returned"))?
-        .to_string();
+        .map(ToString::to_string)
+        .ok_or_else(|| ToolError::internal("Failed to upload image to Drive - no file ID returned"))
+}
 
-    if skip_public_sharing {
-        return Ok(file_id);
-    }
-
-    drive
+/// Inserts an image stored in Drive. The Docs API only takes public URLs, but it
+/// copies the image into the document at once, so the file is made public just
+/// for the insertion. Returns a warning if it could not be made private again.
+pub async fn insert_drive_image(
+    docs: &DocsApi,
+    drive: &DriveApi,
+    document_id: &str,
+    file_id: &str,
+    index: i64,
+    size: (Option<f64>, Option<f64>),
+    tab_id: Option<&str>,
+) -> ToolResult<Option<String>> {
+    let all_drives = ("supportsAllDrives", "true".to_string());
+    let permission = drive
         .permissions_create(
-            &file_id,
-            &[("supportsAllDrives", "true".to_string())],
+            file_id,
+            std::slice::from_ref(&all_drives),
             &json!({ "role": "reader", "type": "anyone" }),
         )
         .await?;
-
-    let info = drive
-        .files_get(
-            &file_id,
-            &[
-                ("fields", "webContentLink".to_string()),
-                ("supportsAllDrives", "true".to_string()),
-            ],
-        )
-        .await?;
-
-    info.get("webContentLink")
+    let permission_id = permission
+        .get("id")
         .and_then(|v| v.as_str())
-        .map(ToString::to_string)
-        .ok_or_else(|| ToolError::internal("Failed to get public URL for uploaded image"))
+        .unwrap_or("anyoneWithLink");
+
+    let inserted = async {
+        let info = drive
+            .files_get(
+                file_id,
+                &[
+                    ("fields", "webContentLink".to_string()),
+                    all_drives.clone(),
+                ],
+            )
+            .await?;
+        let url = info
+            .get("webContentLink")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ToolError::internal("Failed to get public URL for uploaded image"))?;
+        insert_inline_image(docs, document_id, url, index, size.0, size.1, tab_id).await
+    }
+    .await;
+
+    // Also when the insertion failed: the file must not stay public.
+    let warning = drive
+        .permissions_delete(file_id, permission_id, &[all_drives])
+        .await
+        .err()
+        .map(|e| {
+            format!(
+                "Warning: the uploaded image (Drive file {file_id}) is still readable by anyone with the link, because removing the public permission failed: {e}"
+            )
+        });
+
+    match (inserted, warning) {
+        (Ok(_), warning) => Ok(warning),
+        (Err(e), None) => Err(e),
+        (Err(e), Some(warning)) => Err(ToolError::user(format!("{e}. {warning}"))),
+    }
 }
 
 pub async fn insert_image_via_apps_script(

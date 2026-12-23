@@ -7,8 +7,9 @@ use crate::docs_helpers::{
     build_pin_table_header_rows_request, build_table_cell_style_request,
     build_table_column_width_request, build_table_row_style_request,
     build_update_text_style_request, create_table, execute_batch_update,
-    execute_batch_update_with_splitting, get_document_tab, insert_image_via_apps_script,
-    insert_inline_image, upload_image_to_drive, utf16_len,
+    execute_batch_update_with_splitting, get_document_tab, insert_drive_image,
+    insert_image_via_apps_script, insert_inline_image, load_local_image, upload_image_to_drive,
+    utf16_len,
 };
 use crate::error::{ToolError, ToolResult};
 use crate::google::docs::DocumentGetOptions;
@@ -374,7 +375,7 @@ fn register_insert_image(registry: &mut ToolRegistry) {
             "properties": {
                 "documentId": document_id_prop(),
                 "imageUrl": { "type": "string", "format": "uri", "description": "Publicly accessible URL to the image." },
-                "localImagePath": { "type": "string", "description": "Path to a local image file." },
+                "localImagePath": { "type": "string", "description": "Path to a local image file (PNG, JPEG, GIF, WebP or BMP) inside the server's working directory. Not available in remote (httpStream) mode." },
                 "index": { "type": "integer", "minimum": 1, "description": "1-based character index." },
                 "width": { "type": "number", "minimum": 1, "description": "Width in points." },
                 "height": { "type": "number", "minimum": 1, "description": "Height in points." },
@@ -397,13 +398,24 @@ fn register_insert_image(registry: &mut ToolRegistry) {
             let height = args.get("height").and_then(|v| v.as_f64());
             let tab_id = args.get("tabId").and_then(|v| v.as_str());
 
+            let local_image = match local_path {
+                // In remote mode the path names a file on the shared server, not on the caller's machine.
+                Some(_) if ctx.is_remote => {
+                    return Err(ToolError::user(
+                        "localImagePath is not available when the server runs in httpStream mode. Use imageUrl instead.",
+                    ));
+                }
+                Some(lp) => Some(load_local_image(lp).await?),
+                None => None,
+            };
+
             let docs = ctx.google().docs();
             if let Some(tid) = tab_id {
                 get_document_tab(&docs, &doc_id, tid, "documentTab(body(content(endIndex)))").await?;
             }
 
-            let deployment_id = std::env::var("APPS_SCRIPT_DEPLOYMENT_ID").ok().filter(|s| !s.is_empty());
-            if let (Some(lp), Some(dep_id)) = (local_path, deployment_id) {
+            let mut warning = None;
+            if let Some(image) = local_image {
                 let drive = ctx.google().drive();
                 let parent_folder_id = drive
                     .files_get(
@@ -413,47 +425,38 @@ fn register_insert_image(registry: &mut ToolRegistry) {
                     .await
                     .ok()
                     .and_then(|d| d.get("parents").and_then(|p| p.get(0)).and_then(|v| v.as_str()).map(ToString::to_string));
+                let file_id = upload_image_to_drive(&drive, &image, parent_folder_id.as_deref()).await?;
 
-                let drive_file_id = upload_image_to_drive(&drive, lp, parent_folder_id.as_deref(), true).await?;
-                insert_image_via_apps_script(
-                    &docs,
-                    &ctx.google().script(),
-                    &dep_id,
-                    &doc_id,
-                    &drive_file_id,
-                    index,
-                    tab_id,
-                )
-                .await?;
-                return Ok(format!(
-                    "Successfully inserted local image at index {index} via Apps Script{}.",
-                    tab_id.map(|t| format!(" in tab {t}")).unwrap_or_default()
-                ));
+                let deployment_id = std::env::var("APPS_SCRIPT_DEPLOYMENT_ID").ok().filter(|s| !s.is_empty());
+                if let Some(dep_id) = deployment_id {
+                    insert_image_via_apps_script(
+                        &docs,
+                        &ctx.google().script(),
+                        &dep_id,
+                        &doc_id,
+                        &file_id,
+                        index,
+                        tab_id,
+                    )
+                    .await?;
+                    return Ok(format!(
+                        "Successfully inserted local image at index {index} via Apps Script{}.",
+                        tab_id.map(|t| format!(" in tab {t}")).unwrap_or_default()
+                    ));
+                }
+                warning = insert_drive_image(&docs, &drive, &doc_id, &file_id, index, (width, height), tab_id).await?;
+            } else if let Some(url) = image_url {
+                insert_inline_image(&docs, &doc_id, url, index, width, height, tab_id).await?;
             }
 
-            let resolved_url = if let Some(lp) = local_path {
-                let drive = ctx.google().drive();
-                let parent_folder_id = drive
-                    .files_get(
-                        &doc_id,
-                        &[("fields", "parents".to_string()), ("supportsAllDrives", "true".to_string())],
-                    )
-                    .await
-                    .ok()
-                    .and_then(|d| d.get("parents").and_then(|p| p.get(0)).and_then(|v| v.as_str()).map(ToString::to_string));
-                upload_image_to_drive(&drive, lp, parent_folder_id.as_deref(), false).await?
-            } else {
-                image_url.unwrap().to_string()
-            };
-
-            insert_inline_image(&docs, &doc_id, &resolved_url, index, width, height, tab_id).await?;
             let size_info = match (width, height) {
                 (Some(w), Some(h)) => format!(" with size {w}x{h}pt"),
                 _ => String::new(),
             };
             Ok(format!(
-                "Successfully inserted image at index {index}{size_info}{}.",
-                tab_id.map(|t| format!(" in tab {t}")).unwrap_or_default()
+                "Successfully inserted image at index {index}{size_info}{}.{}",
+                tab_id.map(|t| format!(" in tab {t}")).unwrap_or_default(),
+                warning.map(|w| format!(" {w}")).unwrap_or_default()
             ))
         },
     );

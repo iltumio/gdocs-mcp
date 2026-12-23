@@ -397,7 +397,7 @@ fn register_send_email(registry: &mut ToolRegistry) {
             let prepared = prepare_mime_request(&gmail, &draft_args, ctx.is_remote)
                 .await
                 .map_err(|e| match e {
-                    ComposeError::Attachment(te) => {
+                    ComposeError::Invalid(te) => {
                         tracing::error!("Error sending Gmail message: {te}");
                         ToolError::user(format!("Failed to send email: {te}"))
                     }

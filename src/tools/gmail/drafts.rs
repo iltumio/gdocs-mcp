@@ -108,7 +108,7 @@ fn register_create_draft(registry: &mut ToolRegistry) {
             let prepared = prepare_mime_request(&gmail, &draft_args, ctx.is_remote)
                 .await
                 .map_err(|e| match e {
-                    ComposeError::Attachment(te) => {
+                    ComposeError::Invalid(te) => {
                         tracing::error!("Error creating draft: {te}");
                         ToolError::user(format!("Failed to create draft: {te}"))
                     }
@@ -513,7 +513,7 @@ fn register_update_draft(registry: &mut ToolRegistry) {
             let prepared = prepare_mime_request(&gmail, &draft_args, ctx.is_remote)
                 .await
                 .map_err(|e| match e {
-                    ComposeError::Attachment(te) => {
+                    ComposeError::Invalid(te) => {
                         tracing::error!("Error updating draft: {te}");
                         ToolError::user(format!("Failed to update draft: {te}"))
                     }

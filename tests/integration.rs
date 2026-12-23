@@ -508,6 +508,15 @@ async fn call_tool(
     name: &str,
     args: serde_json::Value,
 ) -> serde_json::Value {
+    call_tool_in_mode(false, endpoints, name, args).await
+}
+
+async fn call_tool_in_mode(
+    is_remote: bool,
+    endpoints: GoogleEndpoints,
+    name: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
     let mut registry = ToolRegistry::new();
     register_all_tools(
         &mut registry,
@@ -519,7 +528,7 @@ async fn call_tool(
             Arc::new(AuthProvider::Static(StaticTokenProvider::new("test-token"))),
         )
         .with_endpoints(endpoints),
-        is_remote: false,
+        is_remote,
         base_url: None,
         download_proxy: Arc::new(DownloadProxy::new()),
     };
@@ -588,4 +597,191 @@ async fn empty_body_is_an_error_for_reads_but_fine_for_deletes() {
     )
     .await;
     assert!(deleted.get("isError").is_none(), "{deleted}");
+}
+
+type RequestLog = Arc<Mutex<Vec<String>>>;
+
+/// Mock of the Drive and Docs endpoints `insertImage` uses, logging every call.
+async fn image_api(fail: &'static str) -> (GoogleEndpoints, RequestLog) {
+    use axum::response::IntoResponse;
+    let log: RequestLog = Arc::default();
+    let seen = log.clone();
+    let app = Router::new().fallback(move |req: Request<Body>| {
+        let seen = seen.clone();
+        async move {
+            let call = format!("{} {}", req.method(), req.uri().path());
+            seen.lock().unwrap().push(call.clone());
+            if !fail.is_empty() && call.starts_with(fail) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": { "message": "nope" } })),
+                )
+                    .into_response();
+            }
+            match req.method().as_str() {
+                "DELETE" => StatusCode::NO_CONTENT.into_response(),
+                _ if call.ends_with("/permissions") => {
+                    Json(json!({ "id": "PERM" })).into_response()
+                }
+                _ => Json(json!({ "id": "IMG", "webContentLink": "https://drive.example/IMG" }))
+                    .into_response(),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let endpoints = GoogleEndpoints {
+        docs: base.clone(),
+        drive: base.clone(),
+        sheets: base.clone(),
+        gmail: base.clone(),
+        calendar: base.clone(),
+        script: base,
+    };
+    (endpoints, log)
+}
+
+fn insert_image_args(path: &std::path::Path) -> serde_json::Value {
+    json!({ "documentId": "DOC", "index": 1, "localImagePath": path.to_str().unwrap() })
+}
+
+#[tokio::test]
+async fn insert_image_refuses_files_that_are_not_images() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    for name in ["credentials.json", "secret.png"] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, r#"{"client_secret":"x"}"#).unwrap();
+        let (endpoints, log) = image_api("").await;
+        let res = call_tool(endpoints, "insertImage", insert_image_args(&file)).await;
+        assert_eq!(res["isError"], true, "{res}");
+        assert!(log.lock().unwrap().is_empty(), "nothing may leave: {log:?}");
+    }
+}
+
+#[tokio::test]
+async fn insert_image_is_public_only_during_the_insertion() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let file = dir.path().join("a.png");
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let insert = "POST /v1/documents/DOC:batchUpdate";
+    let revoke = "DELETE /drive/v3/files/IMG/permissions/PERM";
+
+    for (fail, is_error) in [("", false), (insert, true), ("GET /drive/v3/files/IMG", true)] {
+        let (endpoints, log) = image_api(fail).await;
+        let res = call_tool(endpoints, "insertImage", insert_image_args(&file)).await;
+        assert_eq!(res["isError"] == true, is_error, "{fail}: {res}");
+        let log = log.lock().unwrap();
+        assert_eq!(log.last().unwrap(), revoke, "{fail}: {log:?}");
+    }
+
+    // A failed revocation must be visible to the user.
+    let (endpoints, _) = image_api("DELETE").await;
+    let res = call_tool(endpoints, "insertImage", insert_image_args(&file)).await;
+    let text = res["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("still readable by anyone"), "{text}");
+}
+
+#[tokio::test]
+async fn header_injection_is_refused_before_any_request() {
+    for (field, value) in [
+        ("subject", json!("hi\r\nBcc: evil@x.y")),
+        ("to", json!("a@x.y\r\nBcc: evil@x.y")),
+        ("cc", json!(["a@x.y\nBcc: evil@x.y"])),
+        ("bcc", json!(["a@x.y\nX-Y: z"])),
+    ] {
+        for tool in ["sendEmail", "createDraft", "updateDraft"] {
+            let mut args = json!({ "to": "a@x.y", "subject": "s", "body": "b" });
+            if tool == "updateDraft" {
+                args["draftId"] = json!("d");
+            }
+            args[field] = value.clone();
+            let (endpoints, log) = image_api("").await;
+            let res = call_tool(endpoints, tool, args).await;
+            let text = res["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("single line"), "{tool} {field}: {text}");
+            assert!(log.lock().unwrap().is_empty(), "{tool} {field}: {log:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn authorize_only_accepts_registered_redirects_with_pkce() {
+    let http = reqwest::Client::new();
+    let app = build_remote_router(Arc::new(HttpServerState {
+        registry: Arc::new(ToolRegistry::new()),
+        http: http.clone(),
+        oauth_proxy: Arc::new(OAuthProxy::new(
+            http,
+            "https://mcp.example.com".to_string(),
+            ClientSecrets {
+                client_id: "cid".to_string(),
+                client_secret: "csec".to_string(),
+            },
+            None,
+        )),
+        download_proxy: Arc::new(DownloadProxy::new()),
+        allowed_domains: vec![],
+        stateless: true,
+        sessions: Mutex::new(HashSet::new()),
+    }));
+
+    let register = |uri: &str| {
+        let body = json!({ "redirect_uris": [uri] }).to_string();
+        app.clone().oneshot(
+            Request::post("/register")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    let evil = "http://localhost:x@evil.example/cb";
+    assert_eq!(register(evil).await.unwrap().status(), 400);
+
+    let res = register("http://localhost:1234/cb").await.unwrap();
+    assert_eq!(res.status(), 201);
+    let body = axum::body::to_bytes(res.into_body(), 65536).await.unwrap();
+    let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let id = client["client_id"].as_str().unwrap();
+
+    let s256 = Some("S256");
+    for (client_id, redirect, method, expected) in [
+        (id, "http://localhost:1234/cb", s256, 307),
+        (id, "http://localhost:5678/cb", s256, 307),
+        (id, evil, s256, 400),
+        (id, "http://localhost:1234/other", s256, 400),
+        (id, "https://claude.ai/api/mcp/auth_callback", s256, 400),
+        (id, "http://localhost:1234/cb", None, 400),
+        (id, "http://localhost:1234/cb", Some("plain"), 400),
+        ("mcp_unknown", "http://localhost:1234/cb", s256, 400),
+    ] {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", redirect);
+        if let Some(m) = method {
+            query
+                .append_pair("code_challenge", "abc")
+                .append_pair("code_challenge_method", m);
+        }
+        let uri = format!("/authorize?{}", query.finish());
+        let res = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected, "{client_id} {redirect} {method:?}");
+    }
+}
+
+#[tokio::test]
+async fn insert_image_never_reads_server_files_in_remote_mode() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let file = dir.path().join("a.png");
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let (endpoints, log) = image_api("").await;
+    let res = call_tool_in_mode(true, endpoints, "insertImage", insert_image_args(&file)).await;
+    let text = res["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("not available"), "{text}");
+    assert!(log.lock().unwrap().is_empty(), "{log:?}");
 }
