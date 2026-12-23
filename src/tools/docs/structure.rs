@@ -11,6 +11,7 @@ use crate::docs_helpers::{
     insert_image_via_apps_script, insert_inline_image, load_local_image, upload_image_to_drive,
     utf16_len,
 };
+use crate::dates;
 use crate::error::{ToolError, ToolResult};
 use crate::google::docs::DocumentGetOptions;
 use crate::mcp::{ToolContext, ToolRegistry};
@@ -466,20 +467,6 @@ fn register_insert_image(registry: &mut ToolRegistry) {
     );
 }
 
-fn parse_to_rfc3339(input: &str) -> ToolResult<String> {
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(input) {
-        return Ok(dt.with_timezone(&chrono::Utc).to_rfc3339());
-    }
-    if let Ok(d) = chrono::NaiveDate::parse_from_str(input, "%Y-%m-%d") {
-        let dt = d.and_hms_opt(0, 0, 0).unwrap().and_utc();
-        return Ok(dt.to_rfc3339());
-    }
-    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(input, "%Y-%m-%dT%H:%M:%S") {
-        return Ok(ndt.and_utc().to_rfc3339());
-    }
-    Err(ToolError::user(format!("Invalid date/time value: \"{input}\"")))
-}
-
 fn register_insert_date_chip(registry: &mut ToolRegistry) {
     registry.add(
         "insertDateChip",
@@ -520,7 +507,9 @@ fn register_insert_date_chip(registry: &mut ToolRegistry) {
             let doc_id = req_str(&args, "documentId")?.to_string();
             let index = args.get("index").and_then(|v| v.as_i64()).filter(|&i| i >= 1).ok_or_else(|| ToolError::user("index must be >= 1"))?;
             let date_str = req_str(&args, "date")?;
-            let ts = parse_to_rfc3339(date_str)?;
+            let ts = dates::parse_iso(date_str)
+                .map(dates::to_iso_millis)
+                .ok_or_else(|| ToolError::user(format!("Invalid date/time value: \"{date_str}\"")))?;
             let tab_id = args.get("tabId").and_then(|v| v.as_str());
             let docs = ctx.google().docs();
             if let Some(tid) = tab_id {

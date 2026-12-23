@@ -9,13 +9,10 @@ use axum::routing::get;
 use axum::Router;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use pkcs8::DecodePrivateKey;
 use rand::RngCore;
-use rsa::RsaPrivateKey;
-use rsa::pkcs1v15::SigningKey;
-use rsa::signature::{RandomizedSigner, SignatureEncoding};
+use rsa::pkcs8::DecodePrivateKey;
+use rsa::sha2::Sha256;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use tokio::sync::{Mutex, oneshot};
 
 use crate::error::{ToolError, ToolResult};
@@ -611,15 +608,15 @@ pub fn build_service_account_jwt(
     let claims_b64 = URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
     let signing_input = format!("{header_b64}.{claims_b64}");
 
-    let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem).map_err(|e| {
+    let private_key = rsa::PrivateKey::from_pkcs8_pem(private_key_pem).map_err(|e| {
         ToolError::user(format!(
             "Failed to parse service account private key PEM: {e}"
         ))
     })?;
-    let signing_key = SigningKey::<Sha256>::new(private_key);
-    let mut rng = rand::thread_rng();
-    let signature = signing_key.sign_with_rng(&mut rng, signing_input.as_bytes());
-    let sig_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
+    let signature = private_key
+        .pkcs1v15_sign::<Sha256>(signing_input.as_bytes())
+        .map_err(|e| ToolError::user(format!("Failed to sign with the service account key: {e}")))?;
+    let sig_b64 = URL_SAFE_NO_PAD.encode(&signature);
 
     Ok(format!("{signing_input}.{sig_b64}"))
 }
@@ -885,6 +882,27 @@ pub fn check_allowed_domain(id_token: Option<&str>, allowed_domains: &[String]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_account_jwt_is_signed_with_the_key() {
+        use rsa::{Generate, pkcs8::EncodePrivateKey};
+        let key = rsa::PrivateKey::generate();
+        let pem = key.to_pkcs8_pem(Default::default()).unwrap();
+        let jwt =
+            build_service_account_jwt("sa@x.y", &pem, "aud", &["a", "b"], Some("u@x.y")).unwrap();
+
+        let (signed, signature) = jwt.rsplit_once('.').unwrap();
+        let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        key.to_public_key()
+            .pkcs1v15_verify::<Sha256>(signed.as_bytes(), &signature)
+            .unwrap();
+        let claims = URL_SAFE_NO_PAD.decode(signed.split_once('.').unwrap().1).unwrap();
+        let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
+        assert_eq!(claims["iss"], "sa@x.y");
+        assert_eq!(claims["sub"], "u@x.y");
+        assert_eq!(claims["scope"], "a b");
+        assert!(build_service_account_jwt("a", "not a key", "b", &[], None).is_err());
+    }
 
     #[test]
     fn sanitize_tokens_filters_fields() {

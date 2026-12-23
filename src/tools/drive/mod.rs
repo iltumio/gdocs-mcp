@@ -4,9 +4,9 @@ pub mod listing;
 pub mod markdown_files;
 pub mod save_path_guard;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 
+use crate::dates;
 use crate::error::{ToolError, ToolResult};
 use crate::mcp::ToolRegistry;
 
@@ -118,30 +118,11 @@ pub(crate) fn req_enum<'a>(args: &'a Value, key: &str, allowed: &[&str]) -> Tool
 /// Parses an ISO 8601 date or timestamp into an RFC 3339 UTC string with milliseconds,
 /// matching JavaScript `new Date(input).toISOString()`.
 pub(crate) fn parse_iso_date_to_utc(input: &str) -> ToolResult<String> {
-    let trimmed = input.trim();
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(dt
-            .with_timezone(&Utc)
-            .to_rfc3339_opts(SecondsFormat::Millis, true));
-    }
-    for fmt in [
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-    ] {
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Ok(ndt.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true));
-        }
-    }
-    if let Ok(nd) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
-        && let Some(ndt) = nd.and_hms_opt(0, 0, 0)
-    {
-        return Ok(ndt.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true));
-    }
-    Err(ToolError::user(format!(
-        "Invalid date format for modifiedAfter: \"{input}\". Expected ISO 8601 format (e.g., \"2024-01-01\")."
-    )))
+    dates::parse_iso(input).map(dates::to_iso_millis).ok_or_else(|| {
+        ToolError::user(format!(
+            "Invalid date format for modifiedAfter: \"{input}\". Expected ISO 8601 format (e.g., \"2024-01-01\")."
+        ))
+    })
 }
 
 pub(crate) fn owner_display_name(file: &Value) -> Value {

@@ -1,7 +1,7 @@
-use chrono::{SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::dates;
 use crate::error::{ToolError, ToolResult};
 use crate::mcp::{ToolContext, ToolRegistry};
 use crate::tools::calendar::helpers::default_calendar_id;
@@ -86,7 +86,7 @@ async fn execute(raw_args: Value, ctx: ToolContext) -> ToolResult<String> {
 
     let time_min = args
         .time_min
-        .unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+        .unwrap_or_else(|| dates::to_iso_millis(jiff::Timestamp::now()));
 
     tracing::info!(
         "Listing calendar events on {} (timeMin={}, q={})",

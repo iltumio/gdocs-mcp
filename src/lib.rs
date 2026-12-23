@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod config;
+pub mod dates;
 pub mod docs_helpers;
 pub mod drive_query;
 pub mod error;

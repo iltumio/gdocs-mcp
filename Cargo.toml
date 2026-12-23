@@ -4,7 +4,7 @@ version = "2.1.2"
 edition = "2024"
 description = "Pure Rust MCP server for Google Docs, Sheets, Drive, Gmail, Calendar, and Apps Script"
 license = "MIT"
-repository = "https://github.com/a-bonus/google-docs-mcp"
+repository = "https://github.com/iltumio/gdocs-mcp"
 
 [[bin]]
 name = "gdoc-mcp"
@@ -12,16 +12,15 @@ path = "src/main.rs"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 axum = { version = "0.8", features = ["macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 base64 = "0.22"
 aes-gcm = "0.10"
-rsa = { version = "0.9", features = ["sha2"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 sha2 = "0.10"
-pkcs8 = { version = "0.10", features = ["pem"] }
 rand = "0.8"
 hex = "0.4"
 url = "2"
@@ -33,8 +32,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures-util = "0.3"
 bytes = "1"
-mime_guess = "2"
-tokio-util = { version = "0.7", features = ["io"] }
 
 [dev-dependencies]
 tempfile = "3"
