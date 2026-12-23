@@ -99,8 +99,8 @@ async fn execute(raw_args: Value, ctx: ToolContext) -> ToolResult<String> {
         .to_string();
 
     let mut files_written: Option<usize> = None;
-    if let Some(ref files) = args.files {
-        if !files.is_empty() {
+    if let Some(ref files) = args.files
+        && !files.is_empty() {
             let script = ctx.google.script();
             // A freshly created project already carries a default manifest; keep it
             // unless the caller supplied one of their own.
@@ -143,7 +143,6 @@ async fn execute(raw_args: Value, ctx: ToolContext) -> ToolResult<String> {
                 }
             }
         }
-    }
 
     let mut out = Map::new();
     out.insert("scriptId".to_string(), json!(script_id));

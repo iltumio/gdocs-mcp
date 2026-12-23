@@ -156,15 +156,14 @@ async fn mcp_post_handler(
             let sid = hex::encode(b);
             st.sessions.lock().unwrap().insert(sid.clone());
             new_session_id = Some(sid);
-        } else if let Some(sid) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-            if !st.sessions.lock().unwrap().contains(sid) {
+        } else if let Some(sid) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok())
+            && !st.sessions.lock().unwrap().contains(sid) {
                 return (
                     StatusCode::NOT_FOUND,
                     Json(json!({ "error": "Session not found" })),
                 )
                     .into_response();
             }
-        }
     }
 
     let remote_auth = RemoteTokenProvider::new(

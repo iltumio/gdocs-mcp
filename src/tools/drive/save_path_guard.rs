@@ -357,15 +357,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
 
-        assert!(unsafe_segment_below_root(&root.join("report.pdf"), &[root.clone()], false).is_none());
+        assert!(unsafe_segment_below_root(&root.join("report.pdf"), std::slice::from_ref(&root), false).is_none());
         assert!(
-            unsafe_segment_below_root(&root.join("sub/dir/report.pdf"), &[root.clone()], false)
+            unsafe_segment_below_root(&root.join("sub/dir/report.pdf"), std::slice::from_ref(&root), false)
                 .is_none()
         );
         assert_eq!(
             unsafe_segment_below_root(
                 &root.join(".git/hooks/pre-commit"),
-                &[root.clone()],
+                std::slice::from_ref(&root),
                 false
             )
             .unwrap()
@@ -373,13 +373,13 @@ mod tests {
             ".git"
         );
         assert_eq!(
-            unsafe_segment_below_root(&root.join("\u{200c}.git/config"), &[root.clone()], false)
+            unsafe_segment_below_root(&root.join("\u{200c}.git/config"), std::slice::from_ref(&root), false)
                 .unwrap()
                 .segment,
             "\u{200c}.git"
         );
         assert_eq!(
-            unsafe_segment_below_root(&root.join("photos/desktop.ini"), &[root.clone()], false)
+            unsafe_segment_below_root(&root.join("photos/desktop.ini"), std::slice::from_ref(&root), false)
                 .unwrap()
                 .segment,
             "desktop.ini"
@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(
             unsafe_segment_below_root(
                 &root.join("GIT~1/hooks/pre-commit"),
-                &[root.clone()],
+                std::slice::from_ref(&root),
                 true
             )
             .unwrap()
@@ -397,19 +397,19 @@ mod tests {
         assert!(
             unsafe_segment_below_root(
                 &root.join("GIT~1/hooks/pre-commit"),
-                &[root.clone()],
+                std::slice::from_ref(&root),
                 false
             )
             .is_none()
         );
         assert!(
-            unsafe_segment_below_root(&root.join("backup~2024.zip"), &[root.clone()], true)
+            unsafe_segment_below_root(&root.join("backup~2024.zip"), std::slice::from_ref(&root), true)
                 .is_none()
         );
 
         let hidden_root = root.join(".cache");
         assert!(
-            unsafe_segment_below_root(&hidden_root.join("x.pdf"), &[hidden_root.clone()], false)
+            unsafe_segment_below_root(&hidden_root.join("x.pdf"), std::slice::from_ref(&hidden_root), false)
                 .is_none()
         );
         assert!(

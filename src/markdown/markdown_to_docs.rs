@@ -1141,7 +1141,7 @@ mod tests {
         let b = &reqs
             .iter()
             .filter_map(|r| r.get("createParagraphBullets"))
-            .last()
+            .next_back()
             .unwrap()["range"];
         assert_eq!((&b["startIndex"], &b["endIndex"]), (&json!(1), &json!(2)));
     }

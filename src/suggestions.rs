@@ -37,8 +37,8 @@ pub fn validate_suggest_mode_requests(requests: &[Value]) -> Option<String> {
             if SUGGEST_MODE_UNSUPPORTED_REQUEST_KEYS.contains(&key.as_str()) {
                 problems.push(format!("request {i} ('{key}') cannot run in suggest mode"));
             }
-            if key == "updateDocumentStyle" {
-                if let Some(style) = obj
+            if key == "updateDocumentStyle"
+                && let Some(style) = obj
                     .get("updateDocumentStyle")
                     .and_then(|v| v.get("documentStyle"))
                     .and_then(|v| v.as_object())
@@ -55,7 +55,6 @@ pub fn validate_suggest_mode_requests(requests: &[Value]) -> Option<String> {
                         ));
                     }
                 }
-            }
         }
     }
 
