@@ -11,7 +11,9 @@ pub struct GmailApi {
 impl GmailApi {
     pub async fn messages_list(&self, query: &[(&str, String)]) -> ApiResult<Value> {
         let url = format!("{}/gmail/v1/users/me/messages", self.client.endpoints.gmail);
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn messages_get(&self, id: &str, query: &[(&str, String)]) -> ApiResult<Value> {
@@ -20,7 +22,9 @@ impl GmailApi {
             self.client.endpoints.gmail,
             url_encode_segment(id)
         );
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn messages_send(&self, body: &Value) -> ApiResult<Value> {
@@ -72,7 +76,9 @@ impl GmailApi {
 
     pub async fn drafts_list(&self, query: &[(&str, String)]) -> ApiResult<Value> {
         let url = format!("{}/gmail/v1/users/me/drafts", self.client.endpoints.gmail);
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn drafts_get(&self, id: &str, query: &[(&str, String)]) -> ApiResult<Value> {
@@ -81,7 +87,9 @@ impl GmailApi {
             self.client.endpoints.gmail,
             url_encode_segment(id)
         );
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn drafts_create(&self, body: &Value) -> ApiResult<Value> {

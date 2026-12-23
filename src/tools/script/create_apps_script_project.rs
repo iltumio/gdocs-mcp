@@ -93,56 +93,55 @@ async fn execute(raw_args: Value, ctx: ToolContext) -> ToolResult<String> {
         .get("scriptId")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ToolError::user("Project was created but the API returned no scriptId.")
-        })?
+        .ok_or_else(|| ToolError::user("Project was created but the API returned no scriptId."))?
         .to_string();
 
     let mut files_written: Option<usize> = None;
     if let Some(ref files) = args.files
-        && !files.is_empty() {
-            let script = ctx.google.script();
-            // A freshly created project already carries a default manifest; keep it
-            // unless the caller supplied one of their own.
-            let write_result: Result<usize, String> =
-                match script.projects_get_content(&script_id).await {
-                    Ok(current) => {
-                        let existing = current
-                            .get("files")
-                            .and_then(|v| v.as_array())
-                            .cloned()
-                            .unwrap_or_default();
-                        let payload = ensure_manifest(to_api_files(files), &existing);
-                        let count = payload.len();
-                        script
-                            .projects_update_content(&script_id, &json!({ "files": payload }))
-                            .await
-                            .map(|_| count)
-                            .map_err(|e| e.to_string())
-                    }
-                    Err(e) => Err(e.to_string()),
-                };
+        && !files.is_empty()
+    {
+        let script = ctx.google.script();
+        // A freshly created project already carries a default manifest; keep it
+        // unless the caller supplied one of their own.
+        let write_result: Result<usize, String> =
+            match script.projects_get_content(&script_id).await {
+                Ok(current) => {
+                    let existing = current
+                        .get("files")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let payload = ensure_manifest(to_api_files(files), &existing);
+                    let count = payload.len();
+                    script
+                        .projects_update_content(&script_id, &json!({ "files": payload }))
+                        .await
+                        .map(|_| count)
+                        .map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            };
 
-            match write_result {
-                Ok(count) => {
-                    files_written = Some(count);
-                }
-                Err(err_msg) => {
-                    tracing::warn!("Project created but writing files failed: {}", err_msg);
-                    let partial = json!({
-                        "scriptId": script_id,
-                        "url": script_url(&script_id),
-                        "filesWritten": 0,
-                        "warning": format!(
-                            "Project created, but writing the initial files failed: {err_msg}. Retry with updateAppsScriptContent."
-                        ),
-                    });
-                    return serde_json::to_string_pretty(&partial).map_err(|e| {
-                        ToolError::internal(format!("Failed to serialize response: {e}"))
-                    });
-                }
+        match write_result {
+            Ok(count) => {
+                files_written = Some(count);
+            }
+            Err(err_msg) => {
+                tracing::warn!("Project created but writing files failed: {}", err_msg);
+                let partial = json!({
+                    "scriptId": script_id,
+                    "url": script_url(&script_id),
+                    "filesWritten": 0,
+                    "warning": format!(
+                        "Project created, but writing the initial files failed: {err_msg}. Retry with updateAppsScriptContent."
+                    ),
+                });
+                return serde_json::to_string_pretty(&partial).map_err(|e| {
+                    ToolError::internal(format!("Failed to serialize response: {e}"))
+                });
             }
         }
+    }
 
     let mut out = Map::new();
     out.insert("scriptId".to_string(), json!(script_id));

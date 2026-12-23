@@ -96,8 +96,9 @@ pub async fn extract_markdown(
         .await?;
 
     if let Some(tid) = tab_id {
-        let target_tab = find_tab_by_id(&doc, tid)
-            .ok_or_else(|| ToolError::user(format!("Tab with ID \"{tid}\" not found in document.")))?;
+        let target_tab = find_tab_by_id(&doc, tid).ok_or_else(|| {
+            ToolError::user(format!("Tab with ID \"{tid}\" not found in document."))
+        })?;
         let dt = target_tab.get("documentTab").ok_or_else(|| {
             ToolError::user(format!(
                 "Tab \"{tid}\" does not have content (may not be a document tab)."

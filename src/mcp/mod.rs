@@ -103,12 +103,9 @@ fn reject_unknown_keys(schema: &Value, value: &Value, path: &str) -> ToolResult<
             Ok(())
         }
         Value::Array(items) => match schema.get("items") {
-            Some(item_schema) => items
-                .iter()
-                .enumerate()
-                .try_for_each(|(i, item)| {
-                    reject_unknown_keys(item_schema, item, &format!("{path}[{i}]"))
-                }),
+            Some(item_schema) => items.iter().enumerate().try_for_each(|(i, item)| {
+                reject_unknown_keys(item_schema, item, &format!("{path}[{i}]"))
+            }),
             None => Ok(()),
         },
         _ => Ok(()),

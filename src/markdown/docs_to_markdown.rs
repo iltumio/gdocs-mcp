@@ -166,7 +166,10 @@ fn convert_text_run(text_run: &Value) -> String {
     }
 
     let bold = style.get("bold").and_then(|v| v.as_bool()).unwrap_or(false);
-    let italic = style.get("italic").and_then(|v| v.as_bool()).unwrap_or(false);
+    let italic = style
+        .get("italic")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let strikethrough = style
         .get("strikethrough")
         .and_then(|v| v.as_bool())

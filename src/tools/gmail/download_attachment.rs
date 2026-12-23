@@ -122,7 +122,9 @@ pub fn decode_attachment_data(
         if reported_size == Some(0) {
             return Ok(Vec::new());
         }
-        return Err(ToolError::user("Gmail returned no data for this attachment."));
+        return Err(ToolError::user(
+            "Gmail returned no data for this attachment.",
+        ));
     };
 
     // A length of 4n+1 cannot come out of any base64 encoder.
@@ -139,9 +141,9 @@ pub fn decode_attachment_data(
         )));
     }
 
-    let bytes = base64url_indifferent_engine()
-        .decode(raw)
-        .map_err(|_| ToolError::user("Gmail returned attachment data that is not valid base64url."))?;
+    let bytes = base64url_indifferent_engine().decode(raw).map_err(|_| {
+        ToolError::user("Gmail returned attachment data that is not valid base64url.")
+    })?;
 
     if bytes.len() > ATTACHMENT_DOWNLOAD_BYTE_LIMIT {
         return Err(ToolError::user(format!(

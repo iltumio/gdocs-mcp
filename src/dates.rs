@@ -26,9 +26,15 @@ mod tests {
             ("2026-01-05T10:20:30", "2026-01-05T10:20:30.000Z"),
             ("2026-01-05 10:20:30.5", "2026-01-05T10:20:30.500Z"),
             ("2026-01-05T10:20:30Z", "2026-01-05T10:20:30.000Z"),
-            (" 2026-01-05T00:30:00.123456+02:00 ", "2026-01-04T22:30:00.123Z"),
+            (
+                " 2026-01-05T00:30:00.123456+02:00 ",
+                "2026-01-04T22:30:00.123Z",
+            ),
         ] {
-            assert_eq!(parse_iso(input).map(to_iso_millis).as_deref(), Some(expected));
+            assert_eq!(
+                parse_iso(input).map(to_iso_millis).as_deref(),
+                Some(expected)
+            );
         }
         for bad in ["", "yesterday", "2026-13-45", "2026-02-30", "05/01/2026"] {
             assert!(parse_iso(bad).is_none(), "{bad}");

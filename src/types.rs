@@ -50,7 +50,8 @@ pub fn hex_to_rgb_color(hex: &str) -> Option<RgbColor> {
 }
 
 pub fn validate_http_url(url: &str) -> ToolResult<()> {
-    let parsed = url::Url::parse(url).map_err(|_| ToolError::user(format!("Invalid URL: {url}")))?;
+    let parsed =
+        url::Url::parse(url).map_err(|_| ToolError::user(format!("Invalid URL: {url}")))?;
     match parsed.scheme().to_ascii_lowercase().as_str() {
         "http" | "https" => Ok(()),
         _ => Err(ToolError::user("Only http/https URLs are allowed.")),
@@ -86,7 +87,9 @@ impl TextStyleArgs {
 
     pub fn validate(&self) -> ToolResult<()> {
         if !self.has_any() {
-            return Err(ToolError::user("At least one text style option must be provided."));
+            return Err(ToolError::user(
+                "At least one text style option must be provided.",
+            ));
         }
         if let Some(size) = self.font_size
             && size < 1.0

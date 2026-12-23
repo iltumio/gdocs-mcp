@@ -36,7 +36,9 @@ impl DocsApi {
         if let Some(cvm) = opts.comments_view_mode {
             query.push(("commentsViewMode", cvm));
         }
-        self.client.request_json(Method::GET, &url, &query, None).await
+        self.client
+            .request_json(Method::GET, &url, &query, None)
+            .await
     }
 
     pub async fn batch_update(

@@ -56,7 +56,10 @@ pub fn resolve_path(target: &Path) -> PathBuf {
             Component::RootDir => normalized.push(component.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
-                if matches!(normalized.components().next_back(), Some(Component::Normal(_))) {
+                if matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                ) {
                     normalized.pop();
                 }
             }
@@ -104,7 +107,10 @@ pub fn canonicalize_allowing_missing(target: &Path) -> PathBuf {
 }
 
 /// Resolves `save_path` and returns an error if it escapes all allowed roots.
-pub fn ensure_within_download_roots(save_path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
+pub fn ensure_within_download_roots(
+    save_path: &Path,
+    roots: &[PathBuf],
+) -> Result<PathBuf, String> {
     let resolved = resolve_path(save_path);
     let real_target = canonicalize_allowing_missing(&resolved);
     let real_roots: Vec<PathBuf> = roots
@@ -441,7 +447,9 @@ pub async fn load_attachments(
         });
     }
 
-    let total: u64 = checked.iter().fold(0u64, |acc, f| acc.saturating_add(f.size));
+    let total: u64 = checked
+        .iter()
+        .fold(0u64, |acc, f| acc.saturating_add(f.size));
     if total > ATTACHMENT_BYTE_LIMIT as u64 {
         return Err(ToolError::user(format!(
             "Attachments total {total} bytes, over the {ATTACHMENT_BYTE_LIMIT}-byte limit per \

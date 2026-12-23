@@ -198,13 +198,9 @@ fn parse_comment_location(
         None => (fallback_sheet_name.map(ToString::to_string), value),
     };
 
-    let sheet_name = raw_sheet_name
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ToolError::user(
-                "Could not determine the target sheet name for the spreadsheet comment.",
-            )
-        })?;
+    let sheet_name = raw_sheet_name.filter(|s| !s.is_empty()).ok_or_else(|| {
+        ToolError::user("Could not determine the target sheet name for the spreadsheet comment.")
+    })?;
 
     let start_cell = a1_range.split(':').next().unwrap_or("");
     validate_a1_cell(start_cell)?;
@@ -245,7 +241,10 @@ async fn resolve_comment_sheet_id(
         )
         .await
         .map_err(|e| {
-            ToolError::user(format!("Failed to create spreadsheet comment: {}", e.message))
+            ToolError::user(format!(
+                "Failed to create spreadsheet comment: {}",
+                e.message
+            ))
         })?;
 
     if let Some(sheet_list) = response.get("sheets").and_then(|v| v.as_array()) {
@@ -287,7 +286,10 @@ async fn read_range_text(
         )
         .await
         .map_err(|e| {
-            ToolError::user(format!("Failed to create spreadsheet comment: {}", e.message))
+            ToolError::user(format!(
+                "Failed to create spreadsheet comment: {}",
+                e.message
+            ))
         })?;
 
     let Some(values) = response.get("values").and_then(|v| v.as_array()) else {

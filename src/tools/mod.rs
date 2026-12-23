@@ -12,13 +12,7 @@ use crate::error::{ToolError, ToolResult};
 use crate::mcp::ToolRegistry;
 
 pub const TOOL_GROUPS: &[&str] = &[
-    "docs",
-    "drive",
-    "sheets",
-    "utils",
-    "gmail",
-    "calendar",
-    "script",
+    "docs", "drive", "sheets", "utils", "gmail", "calendar", "script",
 ];
 
 pub fn parse_enabled_tool_groups(raw: Option<&str>) -> ToolResult<Vec<String>> {

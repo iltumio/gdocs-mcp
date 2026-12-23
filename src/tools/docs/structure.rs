@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+use crate::dates;
 use crate::docs_helpers::{
     BatchUpdateOptions, HEADING_BODY_FIELDS, SMART_CHIP_BODY_FIELDS,
     TABLE_CONTENT_BASIC_BODY_FIELDS, TABLE_CONTENT_INDEXED_BODY_FIELDS, TableCellStyleArgs,
@@ -11,7 +12,6 @@ use crate::docs_helpers::{
     insert_image_via_apps_script, insert_inline_image, load_local_image, upload_image_to_drive,
     utf16_len,
 };
-use crate::dates;
 use crate::error::{ToolError, ToolResult};
 use crate::google::docs::DocumentGetOptions;
 use crate::mcp::{ToolContext, ToolRegistry};

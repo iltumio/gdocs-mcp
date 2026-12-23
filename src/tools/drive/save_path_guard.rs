@@ -136,10 +136,16 @@ fn canonicalize_allow_missing(target: &Path) -> PathBuf {
 ///
 /// Comparison happens after symlinks are resolved on both sides, rejecting
 /// `../` traversal and symlinked-directory escapes alike.
-pub fn ensure_within_download_roots(save_path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
+pub fn ensure_within_download_roots(
+    save_path: &Path,
+    roots: &[PathBuf],
+) -> Result<PathBuf, String> {
     let resolved = resolve_from_cwd(save_path);
     let real_target = canonicalize_allow_missing(&resolved);
-    let real_roots: Vec<PathBuf> = roots.iter().map(|r| canonicalize_allow_missing(r)).collect();
+    let real_roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| canonicalize_allow_missing(r))
+        .collect();
 
     if !real_roots.iter().any(|root| is_inside(&real_target, root)) {
         let formatted_roots = real_roots
@@ -247,7 +253,10 @@ pub fn unsafe_segment_below_root(
             .cloned()
     };
 
-    let real_roots: Vec<PathBuf> = roots.iter().map(|r| canonicalize_allow_missing(r)).collect();
+    let real_roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| canonicalize_allow_missing(r))
+        .collect();
     let real_root = deepest(&real_target, &real_roots)?;
 
     let literal_roots: Vec<PathBuf> = roots.iter().map(|r| resolve_from_cwd(r)).collect();
@@ -329,8 +338,8 @@ mod tests {
         );
 
         let traversal = root.join("..").join("outside").join("evil.sh");
-        let err = ensure_within_download_roots(&traversal, std::slice::from_ref(&root))
-            .unwrap_err();
+        let err =
+            ensure_within_download_roots(&traversal, std::slice::from_ref(&root)).unwrap_err();
         assert!(err.contains("outside"));
         assert!(err.contains("GOOGLE_DOCS_MCP_DOWNLOAD_ROOTS"));
 
@@ -339,9 +348,7 @@ mod tests {
             let link = root.join("link");
             std::os::unix::fs::symlink(&outside, &link).unwrap();
             let escaped = link.join("evil.sh");
-            assert!(
-                ensure_within_download_roots(&escaped, std::slice::from_ref(&root)).is_err()
-            );
+            assert!(ensure_within_download_roots(&escaped, std::slice::from_ref(&root)).is_err());
         }
 
         let allowed_second = outside.join("report.md");
@@ -357,10 +364,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
 
-        assert!(unsafe_segment_below_root(&root.join("report.pdf"), std::slice::from_ref(&root), false).is_none());
         assert!(
-            unsafe_segment_below_root(&root.join("sub/dir/report.pdf"), std::slice::from_ref(&root), false)
+            unsafe_segment_below_root(&root.join("report.pdf"), std::slice::from_ref(&root), false)
                 .is_none()
+        );
+        assert!(
+            unsafe_segment_below_root(
+                &root.join("sub/dir/report.pdf"),
+                std::slice::from_ref(&root),
+                false
+            )
+            .is_none()
         );
         assert_eq!(
             unsafe_segment_below_root(
@@ -373,15 +387,23 @@ mod tests {
             ".git"
         );
         assert_eq!(
-            unsafe_segment_below_root(&root.join("\u{200c}.git/config"), std::slice::from_ref(&root), false)
-                .unwrap()
-                .segment,
+            unsafe_segment_below_root(
+                &root.join("\u{200c}.git/config"),
+                std::slice::from_ref(&root),
+                false
+            )
+            .unwrap()
+            .segment,
             "\u{200c}.git"
         );
         assert_eq!(
-            unsafe_segment_below_root(&root.join("photos/desktop.ini"), std::slice::from_ref(&root), false)
-                .unwrap()
-                .segment,
+            unsafe_segment_below_root(
+                &root.join("photos/desktop.ini"),
+                std::slice::from_ref(&root),
+                false
+            )
+            .unwrap()
+            .segment,
             "desktop.ini"
         );
         assert_eq!(
@@ -403,14 +425,22 @@ mod tests {
             .is_none()
         );
         assert!(
-            unsafe_segment_below_root(&root.join("backup~2024.zip"), std::slice::from_ref(&root), true)
-                .is_none()
+            unsafe_segment_below_root(
+                &root.join("backup~2024.zip"),
+                std::slice::from_ref(&root),
+                true
+            )
+            .is_none()
         );
 
         let hidden_root = root.join(".cache");
         assert!(
-            unsafe_segment_below_root(&hidden_root.join("x.pdf"), std::slice::from_ref(&hidden_root), false)
-                .is_none()
+            unsafe_segment_below_root(
+                &hidden_root.join("x.pdf"),
+                std::slice::from_ref(&hidden_root),
+                false
+            )
+            .is_none()
         );
         assert!(
             unsafe_segment_below_root(

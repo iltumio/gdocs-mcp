@@ -89,9 +89,7 @@ pub fn a1_to_row_col(a1: &str) -> Option<(i64, i64)> {
     let col_str = caps[1].to_ascii_uppercase();
     let mut col: i64 = 0;
     for b in col_str.bytes() {
-        col = col
-            .saturating_mul(26)
-            .saturating_add((b - b'A' + 1) as i64);
+        col = col.saturating_mul(26).saturating_add((b - b'A' + 1) as i64);
     }
     let row: i64 = caps[2].parse().ok()?;
     if row < 1 {
@@ -140,7 +138,10 @@ pub fn encode_uri_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for &b in input.as_bytes() {
         if b.is_ascii_alphanumeric()
-            || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')')
+            || matches!(
+                b,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
         {
             out.push(b as char);
         } else {
@@ -233,9 +234,15 @@ mod tests {
 
     #[test]
     fn returns_none_without_location() {
-        assert_eq!(extract_comment_location(None, Some("just a plain comment")), None);
+        assert_eq!(
+            extract_comment_location(None, Some("just a plain comment")),
+            None
+        );
         assert_eq!(extract_comment_location(None, None), None);
-        assert_eq!(extract_comment_location(Some("not-json"), Some("plain")), None);
+        assert_eq!(
+            extract_comment_location(Some("not-json"), Some("plain")),
+            None
+        );
     }
 
     #[test]

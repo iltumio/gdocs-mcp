@@ -108,10 +108,7 @@ async fn execute(raw_args: Value, ctx: ToolContext) -> ToolResult<String> {
     if let Some(html_link) = event.get("htmlLink") {
         out.insert("htmlLink".to_string(), html_link.clone());
     }
-    let summary_str = event
-        .get("summary")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let summary_str = event.get("summary").and_then(|v| v.as_str()).unwrap_or("");
     out.insert(
         "message".to_string(),
         json!(format!(

@@ -11,7 +11,9 @@ pub struct DriveApi {
 impl DriveApi {
     pub async fn files_list(&self, query: &[(&str, String)]) -> ApiResult<Value> {
         let url = format!("{}/drive/v3/files", self.client.endpoints.drive);
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn files_get(&self, file_id: &str, query: &[(&str, String)]) -> ApiResult<Value> {
@@ -20,7 +22,9 @@ impl DriveApi {
             self.client.endpoints.drive,
             url_encode_segment(file_id)
         );
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn files_get_media(
@@ -182,11 +186,7 @@ impl DriveApi {
             .await
     }
 
-    pub async fn files_delete(
-        &self,
-        file_id: &str,
-        query: &[(&str, String)],
-    ) -> ApiResult<Value> {
+    pub async fn files_delete(&self, file_id: &str, query: &[(&str, String)]) -> ApiResult<Value> {
         let url = format!(
             "{}/drive/v3/files/{}",
             self.client.endpoints.drive,
@@ -230,17 +230,15 @@ impl DriveApi {
             .await
     }
 
-    pub async fn comments_list(
-        &self,
-        file_id: &str,
-        query: &[(&str, String)],
-    ) -> ApiResult<Value> {
+    pub async fn comments_list(&self, file_id: &str, query: &[(&str, String)]) -> ApiResult<Value> {
         let url = format!(
             "{}/drive/v3/files/{}/comments",
             self.client.endpoints.drive,
             url_encode_segment(file_id)
         );
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn comments_get(
@@ -255,7 +253,9 @@ impl DriveApi {
             url_encode_segment(file_id),
             url_encode_segment(comment_id)
         );
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn comments_create(
@@ -292,11 +292,7 @@ impl DriveApi {
             .await
     }
 
-    pub async fn comments_delete(
-        &self,
-        file_id: &str,
-        comment_id: &str,
-    ) -> ApiResult<Value> {
+    pub async fn comments_delete(&self, file_id: &str, comment_id: &str) -> ApiResult<Value> {
         let url = format!(
             "{}/drive/v3/files/{}/comments/{}",
             self.client.endpoints.drive,

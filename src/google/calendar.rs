@@ -19,7 +19,9 @@ impl CalendarApi {
             self.client.endpoints.calendar,
             url_encode_segment(calendar_id)
         );
-        self.client.request_json(Method::GET, &url, query, None).await
+        self.client
+            .request_json(Method::GET, &url, query, None)
+            .await
     }
 
     pub async fn events_insert(

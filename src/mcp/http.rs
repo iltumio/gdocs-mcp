@@ -2,11 +2,11 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
 use rand::RngCore;
 use serde_json::{Value, json};
 
@@ -93,9 +93,8 @@ fn unauthorized_response(base_url: &str) -> Response {
         Json(json!({ "error": "unauthorized" })),
     )
         .into_response();
-    let www_auth = format!(
-        "Bearer resource_metadata=\"{base_url}/.well-known/oauth-protected-resource\""
-    );
+    let www_auth =
+        format!("Bearer resource_metadata=\"{base_url}/.well-known/oauth-protected-resource\"");
     if let Ok(v) = HeaderValue::from_str(&www_auth) {
         resp.headers_mut().insert(header::WWW_AUTHENTICATE, v);
     }
@@ -157,13 +156,14 @@ async fn mcp_post_handler(
             st.sessions.lock().unwrap().insert(sid.clone());
             new_session_id = Some(sid);
         } else if let Some(sid) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok())
-            && !st.sessions.lock().unwrap().contains(sid) {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": "Session not found" })),
-                )
-                    .into_response();
-            }
+            && !st.sessions.lock().unwrap().contains(sid)
+        {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Session not found" })),
+            )
+                .into_response();
+        }
     }
 
     let remote_auth = RemoteTokenProvider::new(
@@ -199,9 +199,6 @@ pub async fn run_http_server(state: Arc<HttpServerState>, port: u16) -> std::io:
     let app = build_remote_router(state.clone());
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!(
-        "MCP Server running at {}/mcp",
-        state.oauth_proxy.base_url
-    );
+    tracing::info!("MCP Server running at {}/mcp", state.oauth_proxy.base_url);
     axum::serve(listener, app).await
 }

@@ -125,12 +125,21 @@ impl DownloadProxy {
 
         let stream_res = if entry.is_workspace {
             if let Some(ref export_mime) = entry.export_mime {
-                clients.drive().files_export_stream(&entry.file_id, export_mime).await
+                clients
+                    .drive()
+                    .files_export_stream(&entry.file_id, export_mime)
+                    .await
             } else {
-                clients.drive().files_get_media_stream(&entry.file_id, true).await
+                clients
+                    .drive()
+                    .files_get_media_stream(&entry.file_id, true)
+                    .await
             }
         } else {
-            clients.drive().files_get_media_stream(&entry.file_id, true).await
+            clients
+                .drive()
+                .files_get_media_stream(&entry.file_id, true)
+                .await
         };
 
         let resp = match stream_res {
@@ -153,7 +162,9 @@ impl DownloadProxy {
         let body = Body::from_stream(resp.bytes_stream());
         let mut response = Response::new(body);
         if let Ok(v) = HeaderValue::from_str(&disposition) {
-            response.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+            response
+                .headers_mut()
+                .insert(header::CONTENT_DISPOSITION, v);
         }
         if let Ok(v) = HeaderValue::from_str(content_type) {
             response.headers_mut().insert(header::CONTENT_TYPE, v);

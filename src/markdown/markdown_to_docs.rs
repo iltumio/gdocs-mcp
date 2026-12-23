@@ -412,9 +412,12 @@ impl<'a> ConversionContext<'a> {
                                 .then(|| CODE_BACKGROUND_HEX.to_string()),
                             ..Default::default()
                         };
-                        if let Some(built) =
-                            build_update_text_style_request(abs_start, abs_end, &style, self.tab_id)?
-                        {
+                        if let Some(built) = build_update_text_style_request(
+                            abs_start,
+                            abs_end,
+                            &style,
+                            self.tab_id,
+                        )? {
                             self.format_requests.push(built.request);
                         }
                     }
@@ -423,9 +426,12 @@ impl<'a> ConversionContext<'a> {
                             link_url: Some(link.clone()),
                             ..Default::default()
                         };
-                        if let Some(built) =
-                            build_update_text_style_request(abs_start, abs_end, &style, self.tab_id)?
-                        {
+                        if let Some(built) = build_update_text_style_request(
+                            abs_start,
+                            abs_end,
+                            &style,
+                            self.tab_id,
+                        )? {
                             self.format_requests.push(built.request);
                         }
                     }
@@ -819,7 +825,8 @@ pub fn convert_markdown_to_requests(
                         ctx.open_list_item_stack.push(idx);
                     }
                 }
-                Tag::CodeBlock(CodeBlockKind::Fenced(_)) | Tag::CodeBlock(CodeBlockKind::Indented) => {
+                Tag::CodeBlock(CodeBlockKind::Fenced(_))
+                | Tag::CodeBlock(CodeBlockKind::Indented) => {
                     ctx.in_code_block = true;
                     ctx.code_block_buf.clear();
                 }

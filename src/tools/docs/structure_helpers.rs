@@ -281,7 +281,11 @@ pub fn extract_document_tables(doc: &Value, tab_id: Option<&str>) -> Vec<Extract
     tables
 }
 
-pub fn get_table_by_id(doc: &Value, table_id: &str, tab_id: Option<&str>) -> Option<ExtractedTable> {
+pub fn get_table_by_id(
+    doc: &Value,
+    table_id: &str,
+    tab_id: Option<&str>,
+) -> Option<ExtractedTable> {
     extract_document_tables(doc, tab_id)
         .into_iter()
         .find(|t| t.table_id == table_id)
@@ -317,7 +321,10 @@ pub fn extract_table_snapshot(
         for (r_idx, row) in rows.iter().enumerate() {
             let mut row_data = Vec::new();
             if let Some(rs) = row.get("tableRowStyle") {
-                let is_header = rs.get("tableHeader").and_then(|v| v.as_bool()).unwrap_or(false);
+                let is_header = rs
+                    .get("tableHeader")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 row_styles.push(ExtractedTableRowStyle {
                     row_index: r_idx as i64,
                     min_row_height_pt: dimension_to_pt(rs.get("minRowHeight")),
@@ -453,11 +460,7 @@ pub fn find_headings(
     let mut seen_tables = 0usize;
 
     for (idx, el) in content.iter().enumerate() {
-        if el
-            .get("table")
-            .and_then(|t| t.get("tableRows"))
-            .is_some()
-        {
+        if el.get("table").and_then(|t| t.get("tableRows")).is_some() {
             seen_tables += 1;
             continue;
         }
@@ -481,11 +484,7 @@ pub fn find_headings(
 
         let mut table_id_following = None;
         for next in &content[idx + 1..] {
-            if next
-                .get("table")
-                .and_then(|t| t.get("tableRows"))
-                .is_some()
-            {
+            if next.get("table").and_then(|t| t.get("tableRows")).is_some() {
                 table_id_following = tables.get(seen_tables).map(|t| t.table_id.clone());
                 break;
             }
@@ -522,12 +521,15 @@ pub fn build_replace_table_cell_content_requests(
     tab_id: Option<&str>,
 ) -> ToolResult<Vec<Value>> {
     let mut reqs = Vec::new();
-    let insertion_index = cell.content_start_index.or(cell.start_index).ok_or_else(|| {
-        ToolError::user(format!(
-            "Cell [row={}, col={}] does not have a writable insertion index.",
-            cell.row_index, cell.column_index
-        ))
-    })?;
+    let insertion_index = cell
+        .content_start_index
+        .or(cell.start_index)
+        .ok_or_else(|| {
+            ToolError::user(format!(
+                "Cell [row={}, col={}] does not have a writable insertion index.",
+                cell.row_index, cell.column_index
+            ))
+        })?;
 
     if !cell.text.is_empty()
         && let (Some(cs), Some(ce)) = (cell.content_start_index, cell.content_end_index)
@@ -585,7 +587,9 @@ pub fn build_replace_table_row_requests(
             .get(cell.column_index as usize)
             .map(String::as_str)
             .unwrap_or("");
-        out.extend(build_replace_table_cell_content_requests(cell, val, tab_id)?);
+        out.extend(build_replace_table_cell_content_requests(
+            cell, val, tab_id,
+        )?);
     }
     Ok(out)
 }

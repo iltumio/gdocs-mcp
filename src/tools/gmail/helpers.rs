@@ -22,7 +22,9 @@ pub fn find_header_value(headers: Option<&[Value]>, name: &str) -> Option<String
     headers.iter().find_map(|h| {
         let header_name = h.get("name").and_then(Value::as_str)?;
         if header_name.eq_ignore_ascii_case(name) {
-            h.get("value").and_then(Value::as_str).map(ToString::to_string)
+            h.get("value")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
         } else {
             None
         }
@@ -374,11 +376,7 @@ pub async fn prepare_mime_request(
                 .chars()
                 .map(|c| {
                     let code = c as u32;
-                    if code <= 0x1F || code == 0x7F {
-                        '_'
-                    } else {
-                        c
-                    }
+                    if code <= 0x1F || code == 0x7F { '_' } else { c }
                 })
                 .collect();
             let content_type = attachment_content_type(&file.filename).to_string();
@@ -678,7 +676,9 @@ pub fn require_string(obj: &Map<String, Value>, key: &str) -> ToolResult<String>
 pub fn require_non_empty_string(obj: &Map<String, Value>, key: &str) -> ToolResult<String> {
     let value = require_string(obj, key)?;
     if value.is_empty() {
-        return Err(ToolError::user(format!("Parameter '{key}' must not be empty.")));
+        return Err(ToolError::user(format!(
+            "Parameter '{key}' must not be empty."
+        )));
     }
     Ok(value)
 }
@@ -687,16 +687,21 @@ pub fn optional_string(obj: &Map<String, Value>, key: &str) -> ToolResult<Option
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(ToolError::user(format!("Parameter '{key}' must be a string."))),
+        Some(_) => Err(ToolError::user(format!(
+            "Parameter '{key}' must be a string."
+        ))),
     }
 }
 
-pub fn optional_non_empty_string(obj: &Map<String, Value>, key: &str) -> ToolResult<Option<String>> {
+pub fn optional_non_empty_string(
+    obj: &Map<String, Value>,
+    key: &str,
+) -> ToolResult<Option<String>> {
     match optional_string(obj, key)? {
         None => Ok(None),
-        Some(s) if s.is_empty() => {
-            Err(ToolError::user(format!("Parameter '{key}' must not be empty.")))
-        }
+        Some(s) if s.is_empty() => Err(ToolError::user(format!(
+            "Parameter '{key}' must not be empty."
+        ))),
         Some(s) => Ok(Some(s)),
     }
 }
@@ -705,7 +710,9 @@ pub fn optional_bool(obj: &Map<String, Value>, key: &str, default: bool) -> Tool
     match obj.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(ToolError::user(format!("Parameter '{key}' must be a boolean."))),
+        Some(_) => Err(ToolError::user(format!(
+            "Parameter '{key}' must be a boolean."
+        ))),
     }
 }
 
@@ -798,7 +805,13 @@ mod tests {
 
     #[test]
     fn line_breaks_in_headers_are_rejected() {
-        for bad in ["hi\r\nBcc: evil@x.y", "hi\nBcc: evil@x.y", "hi\rx", "é\n", "a\0b"] {
+        for bad in [
+            "hi\r\nBcc: evil@x.y",
+            "hi\nBcc: evil@x.y",
+            "hi\rx",
+            "é\n",
+            "a\0b",
+        ] {
             assert!(
                 reject_header_injection("subject", [&bad.to_string()]).is_err(),
                 "{bad:?}"

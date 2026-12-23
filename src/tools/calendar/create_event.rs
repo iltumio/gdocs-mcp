@@ -107,7 +107,8 @@ async fn execute(raw_args: Value, ctx: ToolContext) -> ToolResult<String> {
         args.calendar_id
     );
 
-    let mut query: Vec<(&str, String)> = vec![("sendUpdates", args.send_updates.as_str().to_string())];
+    let mut query: Vec<(&str, String)> =
+        vec![("sendUpdates", args.send_updates.as_str().to_string())];
     if args.conference_data {
         query.push(("conferenceDataVersion", "1".to_string()));
     }
@@ -211,10 +212,7 @@ async fn execute(raw_args: Value, ctx: ToolContext) -> ToolResult<String> {
         .map(|a| a.len())
         .unwrap_or(0);
     out.insert("attendees".to_string(), json!(attendee_count));
-    let summary_str = event
-        .get("summary")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let summary_str = event.get("summary").and_then(|v| v.as_str()).unwrap_or("");
     out.insert(
         "message".to_string(),
         json!(format!("Event \"{summary_str}\" created.")),

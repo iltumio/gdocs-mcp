@@ -2,11 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::get;
-use axum::Router;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore;
@@ -100,7 +100,9 @@ pub fn default_credentials_path() -> PathBuf {
         .join("credentials.json")
 }
 
-pub fn sanitize_stored_token_credentials(raw: &serde_json::Value) -> ToolResult<StoredTokenCredentials> {
+pub fn sanitize_stored_token_credentials(
+    raw: &serde_json::Value,
+) -> ToolResult<StoredTokenCredentials> {
     let obj = raw
         .as_object()
         .ok_or_else(|| ToolError::user("Invalid saved token format."))?;
@@ -129,7 +131,9 @@ pub fn sanitize_stored_token_credentials(raw: &serde_json::Value) -> ToolResult<
     Ok(creds)
 }
 
-pub fn create_stored_token_payload(creds: &StoredTokenCredentials) -> ToolResult<StoredTokenCredentials> {
+pub fn create_stored_token_payload(
+    creds: &StoredTokenCredentials,
+) -> ToolResult<StoredTokenCredentials> {
     let raw = serde_json::json!({
         "refresh_token": creds.refresh_token,
     });
@@ -142,7 +146,10 @@ pub fn describe_missing_credentials(
     env_secret: Option<&str>,
 ) -> String {
     let path_str = credentials_path.display();
-    match (env_id.filter(|s| !s.is_empty()), env_secret.filter(|s| !s.is_empty())) {
+    match (
+        env_id.filter(|s| !s.is_empty()),
+        env_secret.filter(|s| !s.is_empty()),
+    ) {
         (Some(_), None) => format!(
             "GOOGLE_CLIENT_ID is set but GOOGLE_CLIENT_SECRET is not, so OAuth cannot start. \
              Set GOOGLE_CLIENT_SECRET as well, or remove GOOGLE_CLIENT_ID and place a \
@@ -161,7 +168,10 @@ pub fn describe_missing_credentials(
     }
 }
 
-pub fn extract_client_secrets(keys: &serde_json::Value, credentials_path: &Path) -> ToolResult<ClientSecrets> {
+pub fn extract_client_secrets(
+    keys: &serde_json::Value,
+    credentials_path: &Path,
+) -> ToolResult<ClientSecrets> {
     let path_str = credentials_path.display();
     let (section_name, key) = if let Some(v) = keys.get("installed").filter(|v| v.is_object()) {
         ("installed", v)
@@ -186,7 +196,10 @@ pub fn extract_client_secrets(keys: &serde_json::Value, credentials_path: &Path)
         )));
     };
 
-    let client_id = key.get("client_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let client_id = key
+        .get("client_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
     let client_secret = key
         .get("client_secret")
         .and_then(|v| v.as_str())
@@ -243,7 +256,11 @@ pub async fn load_client_secrets() -> ToolResult<ClientSecrets> {
                 creds_path.display()
             )));
         }
-        Err(err) => return Err(ToolError::user(format!("Failed to read credentials.json: {err}"))),
+        Err(err) => {
+            return Err(ToolError::user(format!(
+                "Failed to read credentials.json: {err}"
+            )));
+        }
     };
 
     let keys: serde_json::Value = serde_json::from_str(&content).map_err(|_| {
@@ -615,7 +632,9 @@ pub fn build_service_account_jwt(
     })?;
     let signature = private_key
         .pkcs1v15_sign::<Sha256>(signing_input.as_bytes())
-        .map_err(|e| ToolError::user(format!("Failed to sign with the service account key: {e}")))?;
+        .map_err(|e| {
+            ToolError::user(format!("Failed to sign with the service account key: {e}"))
+        })?;
     let sig_b64 = URL_SAFE_NO_PAD.encode(&signature);
 
     Ok(format!("{signing_input}.{sig_b64}"))
@@ -799,7 +818,9 @@ impl RemoteTokenProvider {
 
     pub async fn refresh_now(&self) -> ToolResult<String> {
         let rt = self.refresh_token.as_deref().ok_or_else(|| {
-            ToolError::user("Access token expired and no refresh token is available. Re-authenticate.")
+            ToolError::user(
+                "Access token expired and no refresh token is available. Re-authenticate.",
+            )
         })?;
         let (new_token, _) = refresh_access_token(
             &self.http,
@@ -896,7 +917,9 @@ mod tests {
         key.to_public_key()
             .pkcs1v15_verify::<Sha256>(signed.as_bytes(), &signature)
             .unwrap();
-        let claims = URL_SAFE_NO_PAD.decode(signed.split_once('.').unwrap().1).unwrap();
+        let claims = URL_SAFE_NO_PAD
+            .decode(signed.split_once('.').unwrap().1)
+            .unwrap();
         let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
         assert_eq!(claims["iss"], "sa@x.y");
         assert_eq!(claims["sub"], "u@x.y");
@@ -951,7 +974,10 @@ mod tests {
         let payload = URL_SAFE_NO_PAD.encode(r#"{"email":"a@scio.cz","hd":"scio.cz"}"#);
         let jwt = format!("hdr.{payload}.sig");
         assert!(check_allowed_domain(Some(&jwt), &["scio.cz".to_string()]));
-        assert!(!check_allowed_domain(Some(&jwt), &["other.com".to_string()]));
+        assert!(!check_allowed_domain(
+            Some(&jwt),
+            &["other.com".to_string()]
+        ));
         assert!(check_allowed_domain(None, &[]));
         assert!(!check_allowed_domain(None, &["scio.cz".to_string()]));
     }

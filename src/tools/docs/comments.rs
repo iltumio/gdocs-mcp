@@ -301,7 +301,10 @@ fn register_delete_comment(registry: &mut ToolRegistry) {
         |args: Value, ctx: ToolContext| async move {
             let doc_id = req_str(&args, "documentId")?.to_string();
             let comment_id = req_str(&args, "commentId")?.to_string();
-            ctx.google().drive().comments_delete(&doc_id, &comment_id).await?;
+            ctx.google()
+                .drive()
+                .comments_delete(&doc_id, &comment_id)
+                .await?;
             Ok(format!("Comment {comment_id} has been deleted."))
         },
     );

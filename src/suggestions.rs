@@ -42,19 +42,19 @@ pub fn validate_suggest_mode_requests(requests: &[Value]) -> Option<String> {
                     .get("updateDocumentStyle")
                     .and_then(|v| v.get("documentStyle"))
                     .and_then(|v| v.as_object())
-                {
-                    let bad: Vec<&str> = style
-                        .keys()
-                        .map(|k| k.as_str())
-                        .filter(|k| UNSUPPORTED_DOC_STYLE_KEYS.contains(k))
-                        .collect();
-                    if !bad.is_empty() {
-                        problems.push(format!(
-                            "request {i} ('updateDocumentStyle') sets {}, which cannot be suggested",
-                            bad.join(", ")
-                        ));
-                    }
+            {
+                let bad: Vec<&str> = style
+                    .keys()
+                    .map(|k| k.as_str())
+                    .filter(|k| UNSUPPORTED_DOC_STYLE_KEYS.contains(k))
+                    .collect();
+                if !bad.is_empty() {
+                    problems.push(format!(
+                        "request {i} ('updateDocumentStyle') sets {}, which cannot be suggested",
+                        bad.join(", ")
+                    ));
                 }
+            }
         }
     }
 
@@ -470,7 +470,9 @@ pub async fn fetch_doc_suggestions(
         out.insert(
             sid.to_string(),
             CollectedSuggestion {
-                types: m.map(|m| m.types.iter().cloned().collect()).unwrap_or_default(),
+                types: m
+                    .map(|m| m.types.iter().cloned().collect())
+                    .unwrap_or_default(),
                 text_preview,
                 tab_id: m.and_then(|m| m.tab_id.clone()),
                 author,

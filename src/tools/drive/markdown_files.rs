@@ -3,9 +3,7 @@ use serde_json::{Map, Value, json};
 use crate::error::ToolError;
 use crate::mcp::{ToolContext, ToolRegistry};
 
-use super::{
-    insert_if_present, opt_bool, opt_str, pretty_json, req_non_empty_str, req_str,
-};
+use super::{insert_if_present, opt_bool, opt_str, pretty_json, req_non_empty_str, req_str};
 
 pub const MARKDOWN_MIME: &str = "text/markdown";
 
@@ -335,7 +333,10 @@ mod tests {
         assert_eq!(ensure_markdown_file_name("notes"), "notes.md");
         assert_eq!(ensure_markdown_file_name("notes.md"), "notes.md");
         assert_eq!(ensure_markdown_file_name("notes.MD"), "notes.MD");
-        assert_eq!(ensure_markdown_file_name("notes.markdown"), "notes.markdown");
+        assert_eq!(
+            ensure_markdown_file_name("notes.markdown"),
+            "notes.markdown"
+        );
         assert_eq!(ensure_markdown_file_name("  notes  "), "notes.md");
     }
 

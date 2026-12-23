@@ -38,7 +38,9 @@ pub fn export_mime_to_extension(mime_type: &str) -> Option<&'static str> {
         "application/pdf" => Some(".pdf"),
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some(".docx"),
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some(".xlsx"),
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Some(".pptx"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+            Some(".pptx")
+        }
         "image/png" => Some(".png"),
         "image/jpeg" => Some(".jpg"),
         "application/vnd.google-apps.script+json" => Some(".json"),

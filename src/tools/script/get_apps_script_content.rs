@@ -61,9 +61,10 @@ async fn execute(raw_args: Value, ctx: ToolContext) -> ToolResult<String> {
         return Err(ToolError::user("scriptId must not be empty."));
     }
     if let Some(version) = args.version_number
-        && version <= 0 {
-            return Err(ToolError::user("versionNumber must be a positive integer."));
-        }
+        && version <= 0
+    {
+        return Err(ToolError::user("versionNumber must be a positive integer."));
+    }
 
     tracing::info!("Reading Apps Script project {}", args.script_id);
 

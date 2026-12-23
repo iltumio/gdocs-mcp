@@ -28,9 +28,9 @@ pub fn col_letters_to_index(col: &str) -> ToolResult<i64> {
             "Invalid column: \"{col}\". Expected letters from \"A\" to \"ZZZ\"."
         )));
     }
-    let number = col
-        .bytes()
-        .fold(0, |n, b| n * 26 + i64::from(b.to_ascii_uppercase() - b'A') + 1);
+    let number = col.bytes().fold(0, |n, b| {
+        n * 26 + i64::from(b.to_ascii_uppercase() - b'A') + 1
+    });
     Ok(number - 1)
 }
 
@@ -143,9 +143,8 @@ pub fn parse_a1_to_grid_range(a1_range: &str, sheet_id: i64) -> ToolResult<Value
         }));
     }
 
-    let std_re = STD_RE.get_or_init(|| {
-        regex::Regex::new(r"(?i)^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$").unwrap()
-    });
+    let std_re = STD_RE
+        .get_or_init(|| regex::Regex::new(r"(?i)^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$").unwrap());
     let caps = std_re.captures(a1_range).ok_or_else(|| {
         ToolError::user(format!(
             "Invalid range format: \"{a1_range}\". Expected \"A1:B2\", \"1:1\" (whole row), or \"A:A\" (whole column)."
@@ -249,10 +248,7 @@ pub async fn get_spreadsheet_metadata(
     spreadsheet_id: &str,
 ) -> ToolResult<Value> {
     sheets
-        .get(
-            spreadsheet_id,
-            &[("includeGridData", "false".to_string())],
-        )
+        .get(spreadsheet_id, &[("includeGridData", "false".to_string())])
         .await
         .map_err(|e| map_sheets_err(e, spreadsheet_id, "get spreadsheet metadata"))
 }
@@ -674,7 +670,10 @@ pub async fn create_table_helper(
         table_obj["columnProperties"] = cp;
     }
     let resp = sheets
-        .batch_update(spreadsheet_id, &[json!({ "addTable": { "table": table_obj } })])
+        .batch_update(
+            spreadsheet_id,
+            &[json!({ "addTable": { "table": table_obj } })],
+        )
         .await
         .map_err(|e| map_sheets_err(e, spreadsheet_id, "create table"))?;
 
@@ -752,10 +751,20 @@ pub async fn append_to_table_helper(
 
     let row_count = values.as_array().map(|a| a.len()).unwrap_or(0);
     let a1_start = row_col_to_a1(start_row, start_col)?;
-    let a1_end = row_col_to_a1(start_row + (row_count as i64).saturating_sub(1), (end_col - 1).max(0))?;
+    let a1_end = row_col_to_a1(
+        start_row + (row_count as i64).saturating_sub(1),
+        (end_col - 1).max(0),
+    )?;
     let target_range = format!("{}!{a1_start}:{a1_end}", resolved.sheet_name);
 
-    let resp = append_values(sheets, spreadsheet_id, &target_range, values, value_input_option).await?;
+    let resp = append_values(
+        sheets,
+        spreadsheet_id,
+        &target_range,
+        values,
+        value_input_option,
+    )
+    .await?;
     let updated_range = resp
         .get("updates")
         .and_then(|u| u.get("updatedRange"))
@@ -777,7 +786,10 @@ mod tests {
         assert_eq!(a1_to_row_col("AA1").unwrap(), (0, 26));
         assert_eq!(row_col_to_a1(0, 0).unwrap(), "A1");
         assert_eq!(row_col_to_a1(0, 26).unwrap(), "AA1");
-        assert_eq!(parse_range("'My Sheet'!A1:B2"), (Some("My Sheet".into()), "A1:B2".into()));
+        assert_eq!(
+            parse_range("'My Sheet'!A1:B2"),
+            (Some("My Sheet".into()), "A1:B2".into())
+        );
     }
 
     #[test]
@@ -807,7 +819,16 @@ mod tests {
         for bad in ["", "1", "A1", "é", "A B", "AAAA", "A:", ":A", "A:B:C"] {
             assert!(parse_columns(bad).is_err(), "{bad:?}");
         }
-        for bad in ["A0", "0", "0:1", "A1:B0", "A99999999999999999999", "1:99999999999999999999", "AAAA1", "AAAA"] {
+        for bad in [
+            "A0",
+            "0",
+            "0:1",
+            "A1:B0",
+            "A99999999999999999999",
+            "1:99999999999999999999",
+            "AAAA1",
+            "AAAA",
+        ] {
             assert!(parse_a1_to_grid_range(bad, 0).is_err(), "{bad:?}");
         }
         assert!(a1_to_row_col("A0").is_err());

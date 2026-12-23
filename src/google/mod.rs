@@ -115,27 +115,39 @@ impl GoogleClients {
     }
 
     pub fn docs(&self) -> docs::DocsApi {
-        docs::DocsApi { client: self.clone() }
+        docs::DocsApi {
+            client: self.clone(),
+        }
     }
 
     pub fn drive(&self) -> drive::DriveApi {
-        drive::DriveApi { client: self.clone() }
+        drive::DriveApi {
+            client: self.clone(),
+        }
     }
 
     pub fn sheets(&self) -> sheets::SheetsApi {
-        sheets::SheetsApi { client: self.clone() }
+        sheets::SheetsApi {
+            client: self.clone(),
+        }
     }
 
     pub fn gmail(&self) -> gmail::GmailApi {
-        gmail::GmailApi { client: self.clone() }
+        gmail::GmailApi {
+            client: self.clone(),
+        }
     }
 
     pub fn calendar(&self) -> calendar::CalendarApi {
-        calendar::CalendarApi { client: self.clone() }
+        calendar::CalendarApi {
+            client: self.clone(),
+        }
     }
 
     pub fn script(&self) -> script::ScriptApi {
-        script::ScriptApi { client: self.clone() }
+        script::ScriptApi {
+            client: self.clone(),
+        }
     }
 
     /// Waits before retry number `retry` (from 0), or returns false if the server
@@ -189,7 +201,11 @@ impl GoogleClients {
                         message: format!(
                             "HTTP request failed: {}.{}",
                             describe_error(&e),
-                            if is_read || not_sent { "" } else { MAY_HAVE_APPLIED }
+                            if is_read || not_sent {
+                                ""
+                            } else {
+                                MAY_HAVE_APPLIED
+                            }
                         ),
                         raw_body: None,
                     });
@@ -214,9 +230,7 @@ impl GoogleClients {
             let body = resp.text().await.unwrap_or_default();
             let temporary = is_rate_limited(status.as_u16(), &body)
                 || (is_read && matches!(status.as_u16(), 408 | 500 | 502 | 503 | 504));
-            if temporary
-                && retry < MAX_RETRIES
-                && self.wait_before_retry(retry, retry_after).await
+            if temporary && retry < MAX_RETRIES && self.wait_before_retry(retry, retry_after).await
             {
                 retry += 1;
                 continue;
@@ -333,8 +347,7 @@ impl GoogleClients {
     }
 }
 
-const MAY_HAVE_APPLIED: &str =
-    " The change may have been applied: check before retrying.";
+const MAY_HAVE_APPLIED: &str = " The change may have been applied: check before retrying.";
 
 /// The error with its cause: reqwest's own text only says "error sending request".
 fn describe_error(e: &reqwest::Error) -> String {

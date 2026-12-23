@@ -552,8 +552,7 @@ async fn call_tool_in_mode(
 
 #[tokio::test]
 async fn interrupted_responses_are_errors_not_empty_results() {
-    const TRUNCATED: &str =
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 500\r\n\r\n{\"files\":[";
+    const TRUNCATED: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 500\r\n\r\n{\"files\":[";
     for (tool, args, may_have_applied) in [
         ("listDocuments", json!({}), false),
         (
@@ -581,7 +580,11 @@ async fn interrupted_responses_are_errors_not_empty_results() {
         let text = result["content"][0]["text"].as_str().unwrap();
         assert_eq!(result["isError"], true, "{tool}: {text}");
         assert!(text.contains("interrupted"), "{tool}: {text}");
-        assert_eq!(text.contains("may have been applied"), may_have_applied, "{tool}: {text}");
+        assert_eq!(
+            text.contains("may have been applied"),
+            may_have_applied,
+            "{tool}: {text}"
+        );
     }
 }
 
@@ -669,7 +672,11 @@ async fn insert_image_is_public_only_during_the_insertion() {
     let insert = "POST /v1/documents/DOC:batchUpdate";
     let revoke = "DELETE /drive/v3/files/IMG/permissions/PERM";
 
-    for (fail, is_error) in [("", false), (insert, true), ("GET /drive/v3/files/IMG", true)] {
+    for (fail, is_error) in [
+        ("", false),
+        (insert, true),
+        ("GET /drive/v3/files/IMG", true),
+    ] {
         let (endpoints, log) = image_api(fail).await;
         let res = call_tool(endpoints, "insertImage", insert_image_args(&file)).await;
         assert_eq!(res["isError"] == true, is_error, "{fail}: {res}");
@@ -854,7 +861,11 @@ async fn out_of_range_arguments_are_clear_errors() {
             json!({ "documentId": "d", "index": i64::MAX, "data": [["a"]] }),
             "too large",
         ),
-        ("findElement", json!({ "documentId": "d", "textQuery": "" }), "textQuery"),
+        (
+            "findElement",
+            json!({ "documentId": "d", "textQuery": "" }),
+            "textQuery",
+        ),
     ] {
         let app = Router::new().fallback(|| async {
             Json(json!({ "sheets": [{ "properties": { "sheetId": 0, "title": "S" } }] }))
@@ -894,7 +905,8 @@ async fn scripted_api(
 
 #[tokio::test]
 async fn temporary_failures_are_retried_only_when_safe() {
-    const RATE_403: &str = r#"{"error":{"message":"slow down","errors":[{"reason":"userRateLimitExceeded"}]}}"#;
+    const RATE_403: &str =
+        r#"{"error":{"message":"slow down","errors":[{"reason":"userRateLimitExceeded"}]}}"#;
     const DENIED_403: &str = r#"{"error":{"message":"no","errors":[{"reason":"forbidden"}]}}"#;
     let read = ("listDocuments", json!({}));
     let send = (
@@ -951,7 +963,11 @@ async fn dropped_connections_retry_reads_but_not_writes() {
         let text = res["content"][0]["text"].as_str().unwrap();
         assert_eq!(res["isError"], true, "{text}");
         assert_eq!(calls.load(Ordering::SeqCst), expected, "{text}");
-        assert_eq!(text.contains("may have been applied"), tool == "sendEmail", "{text}");
+        assert_eq!(
+            text.contains("may have been applied"),
+            tool == "sendEmail",
+            "{text}"
+        );
     }
 }
 
@@ -962,12 +978,19 @@ async fn every_tool_rejects_unknown_arguments() {
         &mut registry,
         &parse_enabled_tool_groups(Some("all")).unwrap(),
     );
-    let names: Vec<String> = registry.tool_names().iter().map(|n| n.to_string()).collect();
+    let names: Vec<String> = registry
+        .tool_names()
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
     for name in names {
         let (endpoints, log) = image_api("").await;
         let res = call_tool(endpoints, &name, json!({ "bogusArg": 1 })).await;
         let text = res["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("Unrecognized key(s) in object: 'bogusArg'"), "{name}: {text}");
+        assert!(
+            text.contains("Unrecognized key(s) in object: 'bogusArg'"),
+            "{name}: {text}"
+        );
         assert!(log.lock().unwrap().is_empty(), "{name}");
     }
 

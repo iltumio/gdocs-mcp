@@ -97,11 +97,12 @@ pub async fn execute_batch_update(
         );
     }
 
-    let write_control = opts
-        .suggest_mode
-        .then(|| json!({ "writeMode": "SUGGEST" }));
+    let write_control = opts.suggest_mode.then(|| json!({ "writeMode": "SUGGEST" }));
 
-    match docs.batch_update(document_id, requests, write_control).await {
+    match docs
+        .batch_update(document_id, requests, write_control)
+        .await
+    {
         Ok(data) => Ok(data),
         Err(err) => {
             tracing::error!(
@@ -315,8 +316,9 @@ pub async fn find_text_range(
         })?;
 
     let body_content = if let Some(tid) = tab_id {
-        let target_tab = find_tab_by_id(&doc, tid)
-            .ok_or_else(|| ToolError::user(format!("Tab with ID \"{tid}\" not found in document.")))?;
+        let target_tab = find_tab_by_id(&doc, tid).ok_or_else(|| {
+            ToolError::user(format!("Tab with ID \"{tid}\" not found in document."))
+        })?;
         target_tab
             .get("documentTab")
             .and_then(|dt| dt.get("body"))
@@ -418,7 +420,10 @@ pub async fn find_text_range(
                 let seg_start = cur_u16;
                 let seg_end = seg_start + seg.utf16_len;
 
-                if start_idx.is_none() && target_start_u16 >= seg_start && target_start_u16 < seg_end {
+                if start_idx.is_none()
+                    && target_start_u16 >= seg_start
+                    && target_start_u16 < seg_end
+                {
                     start_idx = Some(seg.start + (target_start_u16 - seg_start));
                 }
                 if target_end_u16 > seg_start && target_end_u16 <= seg_end {
@@ -601,18 +606,17 @@ pub async fn find_elements(
                 {
                     let mut text = String::new();
                     let mut u16_map: Vec<i64> = Vec::new();
-                    let flush = |text: &mut String,
-                                 u16_map: &mut Vec<i64>,
-                                 units: &mut Vec<ParaUnit>| {
-                        if !u16_map.is_empty() {
-                            let first = u16_map[0];
-                            units.push(ParaUnit {
-                                text: std::mem::take(text),
-                                u16_map: std::mem::take(u16_map),
-                                first_index: first,
-                            });
-                        }
-                    };
+                    let flush =
+                        |text: &mut String, u16_map: &mut Vec<i64>, units: &mut Vec<ParaUnit>| {
+                            if !u16_map.is_empty() {
+                                let first = u16_map[0];
+                                units.push(ParaUnit {
+                                    text: std::mem::take(text),
+                                    u16_map: std::mem::take(u16_map),
+                                    first_index: first,
+                                });
+                            }
+                        };
                     for pe in pes {
                         let content = pe
                             .get("textRun")
@@ -697,7 +701,8 @@ pub async fn get_paragraph_range(
             "documentTab(body(content(startIndex,endIndex,paragraph,table,sectionBreak,tableOfContents)))",
         )
     } else {
-        "body(content(startIndex,endIndex,paragraph,table,sectionBreak,tableOfContents))".to_string()
+        "body(content(startIndex,endIndex,paragraph,table,sectionBreak,tableOfContents))"
+            .to_string()
     };
 
     let doc = docs
@@ -725,8 +730,9 @@ pub async fn get_paragraph_range(
         })?;
 
     let body_content = if let Some(tid) = tab_id {
-        let target_tab = find_tab_by_id(&doc, tid)
-            .ok_or_else(|| ToolError::user(format!("Tab with ID \"{tid}\" not found in document.")))?;
+        let target_tab = find_tab_by_id(&doc, tid).ok_or_else(|| {
+            ToolError::user(format!("Tab with ID \"{tid}\" not found in document."))
+        })?;
         target_tab
             .get("documentTab")
             .and_then(|dt| dt.get("body"))
@@ -886,7 +892,10 @@ pub fn build_update_paragraph_style_request(
         fields.push("alignment".into());
     }
     if let Some(v) = style.indent_start {
-        para_style.insert("indentStart".into(), json!({ "magnitude": v, "unit": "PT" }));
+        para_style.insert(
+            "indentStart".into(),
+            json!({ "magnitude": v, "unit": "PT" }),
+        );
         fields.push("indentStart".into());
     }
     if let Some(v) = style.indent_end {
@@ -1014,7 +1023,10 @@ pub fn build_table_cell_style_request(
     let mut fields = Vec::new();
 
     if let Some(ref bg) = style.background_color {
-        tcs.insert("backgroundColor".into(), json!({ "color": { "rgbColor": bg } }));
+        tcs.insert(
+            "backgroundColor".into(),
+            json!({ "color": { "rgbColor": bg } }),
+        );
         fields.push("backgroundColor".into());
     }
     if let Some(ref ca) = style.content_alignment {
@@ -1151,7 +1163,9 @@ pub async fn create_table(
     tab_id: Option<&str>,
 ) -> ToolResult<Value> {
     if rows < 1 || columns < 1 {
-        return Err(ToolError::user("Table must have at least 1 row and 1 column."));
+        return Err(ToolError::user(
+            "Table must have at least 1 row and 1 column.",
+        ));
     }
     let mut loc = json!({ "index": index });
     if let Some(tid) = tab_id {
@@ -1346,10 +1360,7 @@ pub async fn insert_drive_image(
         let info = drive
             .files_get(
                 file_id,
-                &[
-                    ("fields", "webContentLink".to_string()),
-                    all_drives.clone(),
-                ],
+                &[("fields", "webContentLink".to_string()), all_drives.clone()],
             )
             .await?;
         let url = info
@@ -1560,8 +1571,9 @@ pub async fn get_document_tab(
             },
         )
         .await?;
-    let tab = find_tab_by_id(&doc, tab_id)
-        .ok_or_else(|| ToolError::user(format!("Tab with ID \"{tab_id}\" not found in document.")))?;
+    let tab = find_tab_by_id(&doc, tab_id).ok_or_else(|| {
+        ToolError::user(format!("Tab with ID \"{tab_id}\" not found in document."))
+    })?;
     if tab.get("documentTab").is_none() {
         return Err(ToolError::user(format!(
             "Tab \"{tab_id}\" does not have content (may not be a document tab)."
@@ -1593,8 +1605,9 @@ pub async fn get_append_index(
         .await?;
 
     let content = if let Some(tid) = tab_id {
-        let tab = find_tab_by_id(&doc, tid)
-            .ok_or_else(|| ToolError::user(format!("Tab with ID \"{tid}\" not found in document.")))?;
+        let tab = find_tab_by_id(&doc, tid).ok_or_else(|| {
+            ToolError::user(format!("Tab with ID \"{tid}\" not found in document."))
+        })?;
         tab.get("documentTab")
             .ok_or_else(|| ToolError::user(format!("Tab \"{tid}\" does not have content.")))?
             .get("body")

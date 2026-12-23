@@ -93,11 +93,7 @@ struct RegisteredClient {
 const CLIENT_ID_PREFIX: &str = "mcp_";
 
 fn is_loopback(url: &url::Url) -> bool {
-    url.scheme() == "http"
-        && matches!(
-            url.host_str(),
-            Some("localhost" | "127.0.0.1" | "[::1]")
-        )
+    url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
 }
 
 /// Exact match, except that loopback redirects may use any port (RFC 8252 §7.3).
@@ -457,23 +453,19 @@ pub async fn callback_handler(
     };
 
     let callback_uri = format!("{}/callback", proxy.base_url);
-    let token_res = match exchange_code_for_tokens(
-        &proxy.http,
-        &proxy.secrets,
-        &upstream_code,
-        &callback_uri,
-    )
-    .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("Upstream Google token exchange failed: {e}"),
-            )
-                .into_response();
-        }
-    };
+    let token_res =
+        match exchange_code_for_tokens(&proxy.http, &proxy.secrets, &upstream_code, &callback_uri)
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("Upstream Google token exchange failed: {e}"),
+                )
+                    .into_response();
+            }
+        };
 
     let Some(access_token) = token_res.access_token else {
         return (StatusCode::BAD_GATEWAY, "Upstream returned no access_token").into_response();
@@ -538,7 +530,9 @@ pub async fn token_handler(
             let Some(code) = form.code else {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid_request", "error_description": "Missing code" })),
+                    Json(
+                        json!({ "error": "invalid_request", "error_description": "Missing code" }),
+                    ),
                 )
                     .into_response();
             };
@@ -707,7 +701,8 @@ mod tests {
             client.redirect_uris
         );
         assert!(proxy(Some("other")).load_client(&id).is_none());
-        for forged in ["", "mcp_", "mcp_00", "mcp_€€€€€€€€€€€€€€€€€€€€", "abc"] {
+        for forged in ["", "mcp_", "mcp_00", "mcp_€€€€€€€€€€€€€€€€€€€€", "abc"]
+        {
             assert!(proxy(Some("k")).load_client(forged).is_none(), "{forged}");
         }
     }
@@ -785,7 +780,10 @@ mod tests {
         let url = proxy.build_upstream_authorize_url("state123");
         let parsed = url::Url::parse(&url).unwrap();
         let params: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
-        assert_eq!(params.get("access_type").map(String::as_str), Some("offline"));
+        assert_eq!(
+            params.get("access_type").map(String::as_str),
+            Some("offline")
+        );
         assert_eq!(params.get("prompt").map(String::as_str), Some("consent"));
         assert_eq!(params.get("state").map(String::as_str), Some("state123"));
     }
