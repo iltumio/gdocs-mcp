@@ -3,7 +3,7 @@ name = "gdoc-mcp"
 version = "2.1.2"
 edition = "2024"
 description = "Pure Rust MCP server for Google Docs, Sheets, Drive, Gmail, Calendar, and Apps Script"
-license = "ISC"
+license = "MIT"
 repository = "https://github.com/a-bonus/google-docs-mcp"
 
 [[bin]]
