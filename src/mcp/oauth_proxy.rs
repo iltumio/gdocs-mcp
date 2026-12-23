@@ -1,0 +1,556 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use axum::Json;
+use axum::extract::{Form, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::auth::{ClientSecrets, REMOTE_SCOPES, exchange_code_for_tokens};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpstreamTokens {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in: Option<i64>,
+    pub id_token: Option<String>,
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingAuthTransaction {
+    client_id: String,
+    client_redirect_uri: String,
+    client_state: Option<String>,
+    code_challenge: Option<String>,
+    code_challenge_method: Option<String>,
+    created_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct IssuedAuthCode {
+    client_id: String,
+    redirect_uri: String,
+    code_challenge: Option<String>,
+    code_challenge_method: Option<String>,
+    upstream: UpstreamTokens,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct StoredSwappedToken {
+    encrypted_payload: String,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct RegisteredClient {
+    client_id: String,
+    redirect_uris: Vec<String>,
+}
+
+/// Pure-Rust MCP OAuth 2.1 Proxy matching upstream FastMCP OAuthProxy + offline access.
+pub struct OAuthProxy {
+    pub http: reqwest::Client,
+    pub base_url: String,
+    pub secrets: ClientSecrets,
+    pub allowed_redirect_patterns: Vec<String>,
+    pub access_token_ttl: Duration,
+    encryption_key: [u8; 32],
+    clients: Mutex<HashMap<String, RegisteredClient>>,
+    transactions: Mutex<HashMap<String, PendingAuthTransaction>>,
+    auth_codes: Mutex<HashMap<String, IssuedAuthCode>>,
+    tokens: Mutex<HashMap<String, StoredSwappedToken>>,
+}
+
+impl OAuthProxy {
+    pub fn new(
+        http: reqwest::Client,
+        base_url: String,
+        secrets: ClientSecrets,
+        encryption_key_env: Option<String>,
+    ) -> Self {
+        let mut encryption_key = [0u8; 32];
+        if let Some(ref k) = encryption_key_env
+            && !k.is_empty()
+        {
+            let hash = Sha256::digest(k.as_bytes());
+            encryption_key.copy_from_slice(&hash);
+        } else {
+            rand::thread_rng().fill_bytes(&mut encryption_key);
+        }
+
+        let base_trimmed = base_url.trim_end_matches('/').to_string();
+        let allowed_redirect_patterns = vec![
+            "http://localhost:*".to_string(),
+            "http://127.0.0.1:*".to_string(),
+            format!("{base_trimmed}/*"),
+            "cursor://*".to_string(),
+            "https://claude.ai/*".to_string(),
+            "https://claude.com/*".to_string(),
+            "claude://*".to_string(),
+        ];
+
+        Self {
+            http,
+            base_url: base_trimmed,
+            secrets,
+            allowed_redirect_patterns,
+            access_token_ttl: Duration::from_secs(2_592_000), // 30 days
+            encryption_key,
+            clients: Mutex::new(HashMap::new()),
+            transactions: Mutex::new(HashMap::new()),
+            auth_codes: Mutex::new(HashMap::new()),
+            tokens: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn authorization_server_metadata(&self) -> Value {
+        json!({
+            "issuer": self.base_url,
+            "authorization_endpoint": format!("{}/authorize", self.base_url),
+            "token_endpoint": format!("{}/token", self.base_url),
+            "registration_endpoint": format!("{}/register", self.base_url),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
+            "code_challenge_methods_supported": ["S256", "plain"],
+            "scopes_supported": REMOTE_SCOPES,
+        })
+    }
+
+    pub fn protected_resource_metadata(&self) -> Value {
+        json!({
+            "resource": self.base_url,
+            "authorization_servers": [self.base_url],
+            "scopes_supported": REMOTE_SCOPES,
+            "bearer_methods_supported": ["header"],
+        })
+    }
+
+    fn is_redirect_allowed(&self, uri: &str) -> bool {
+        self.allowed_redirect_patterns.iter().any(|pat| {
+            if let Some(prefix) = pat.strip_suffix('*') {
+                uri.starts_with(prefix)
+            } else {
+                uri == pat
+            }
+        })
+    }
+
+    fn encrypt_json<T: Serialize>(&self, val: &T) -> Option<String> {
+        let json = serde_json::to_vec(val).ok()?;
+        let cipher = Aes256Gcm::new_from_slice(&self.encryption_key).ok()?;
+        let mut iv = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut iv);
+        let ct = cipher.encrypt(Nonce::from_slice(&iv), json.as_ref()).ok()?;
+        Some(format!("{}{}", hex::encode(iv), hex::encode(ct)))
+    }
+
+    fn decrypt_json<T: for<'de> Deserialize<'de>>(&self, blob: &str) -> Option<T> {
+        if blob.len() < 24 + 32 {
+            return None;
+        }
+        let iv = hex::decode(&blob[..24]).ok()?;
+        let ct = hex::decode(&blob[24..]).ok()?;
+        let cipher = Aes256Gcm::new_from_slice(&self.encryption_key).ok()?;
+        let pt = cipher.decrypt(Nonce::from_slice(&iv), ct.as_ref()).ok()?;
+        serde_json::from_slice(&pt).ok()
+    }
+
+    pub fn load_upstream_tokens(&self, bearer_token: &str) -> Option<UpstreamTokens> {
+        let mut guard = self.tokens.lock().unwrap();
+        let entry = guard.get(bearer_token)?;
+        if entry.expires_at < Instant::now() {
+            guard.remove(bearer_token);
+            return None;
+        }
+        self.decrypt_json(&entry.encrypted_payload)
+    }
+
+    fn issue_swapped_token(&self, upstream: &UpstreamTokens) -> String {
+        let mut bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        if let Some(encrypted_payload) = self.encrypt_json(upstream) {
+            let mut guard = self.tokens.lock().unwrap();
+            let now = Instant::now();
+            guard.retain(|_, v| v.expires_at > now);
+            guard.insert(
+                token.clone(),
+                StoredSwappedToken {
+                    encrypted_payload,
+                    expires_at: now + self.access_token_ttl,
+                },
+            );
+        }
+        token
+    }
+
+    pub fn build_upstream_authorize_url(&self, upstream_state: &str) -> String {
+        let callback_uri = format!("{}/callback", self.base_url);
+        let mut url = url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
+        url.query_pairs_mut()
+            .append_pair("client_id", &self.secrets.client_id)
+            .append_pair("redirect_uri", &callback_uri)
+            .append_pair("response_type", "code")
+            .append_pair("scope", &REMOTE_SCOPES.join(" "))
+            .append_pair("state", upstream_state)
+            // Always request offline access + consent so Google issues a refresh_token
+            .append_pair("access_type", "offline")
+            .append_pair("prompt", "consent");
+        url.to_string()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterClientRequest {
+    pub client_name: Option<String>,
+    pub redirect_uris: Vec<String>,
+}
+
+pub async fn register_client_handler(
+    State(proxy): State<std::sync::Arc<OAuthProxy>>,
+    Json(body): Json<RegisterClientRequest>,
+) -> Response {
+    if body.redirect_uris.is_empty()
+        || !body
+            .redirect_uris
+            .iter()
+            .all(|u| proxy.is_redirect_allowed(u))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_redirect_uri" })),
+        )
+            .into_response();
+    }
+
+    let mut id_bytes = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut id_bytes);
+    let client_id = format!("mcp_{}", hex::encode(id_bytes));
+
+    proxy.clients.lock().unwrap().insert(
+        client_id.clone(),
+        RegisteredClient {
+            client_id: client_id.clone(),
+            redirect_uris: body.redirect_uris.clone(),
+        },
+    );
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "client_id": client_id,
+            "client_name": body.client_name.unwrap_or_else(|| "MCP Client".to_string()),
+            "redirect_uris": body.redirect_uris,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none"
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuthorizeQuery {
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub state: Option<String>,
+    pub code_challenge: Option<String>,
+    pub code_challenge_method: Option<String>,
+}
+
+pub async fn authorize_handler(
+    State(proxy): State<std::sync::Arc<OAuthProxy>>,
+    Query(q): Query<AuthorizeQuery>,
+) -> Response {
+    if !proxy.is_redirect_allowed(&q.redirect_uri) {
+        return (StatusCode::BAD_REQUEST, "Redirect URI not allowed").into_response();
+    }
+
+    let mut state_bytes = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut state_bytes);
+    let upstream_state = hex::encode(state_bytes);
+
+    {
+        let mut guard = proxy.transactions.lock().unwrap();
+        let now = Instant::now();
+        guard.retain(|_, v| now.duration_since(v.created_at) < Duration::from_secs(600));
+        guard.insert(
+            upstream_state.clone(),
+            PendingAuthTransaction {
+                client_id: q.client_id,
+                client_redirect_uri: q.redirect_uri,
+                client_state: q.state,
+                code_challenge: q.code_challenge,
+                code_challenge_method: q.code_challenge_method,
+                created_at: now,
+            },
+        );
+    }
+
+    let redirect_url = proxy.build_upstream_authorize_url(&upstream_state);
+    Redirect::temporary(&redirect_url).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpstreamCallbackQuery {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+}
+
+pub async fn callback_handler(
+    State(proxy): State<std::sync::Arc<OAuthProxy>>,
+    Query(q): Query<UpstreamCallbackQuery>,
+) -> Response {
+    let Some(upstream_state) = q.state else {
+        return (StatusCode::BAD_REQUEST, "Missing state").into_response();
+    };
+
+    let txn = { proxy.transactions.lock().unwrap().remove(&upstream_state) };
+    let Some(txn) = txn else {
+        return (StatusCode::BAD_REQUEST, "Invalid or expired OAuth state").into_response();
+    };
+
+    let Ok(mut client_redirect) = url::Url::parse(&txn.client_redirect_uri) else {
+        return (StatusCode::BAD_REQUEST, "Invalid client redirect URI").into_response();
+    };
+
+    if let Some(err) = q.error {
+        client_redirect.query_pairs_mut().append_pair("error", &err);
+        if let Some(st) = txn.client_state {
+            client_redirect.query_pairs_mut().append_pair("state", &st);
+        }
+        return Redirect::temporary(client_redirect.as_str()).into_response();
+    }
+
+    let Some(upstream_code) = q.code else {
+        return (StatusCode::BAD_REQUEST, "Missing authorization code").into_response();
+    };
+
+    let callback_uri = format!("{}/callback", proxy.base_url);
+    let token_res = match exchange_code_for_tokens(
+        &proxy.http,
+        &proxy.secrets,
+        &upstream_code,
+        &callback_uri,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                format!("Upstream Google token exchange failed: {e}"),
+            )
+                .into_response();
+        }
+    };
+
+    let Some(access_token) = token_res.access_token else {
+        return (StatusCode::BAD_GATEWAY, "Upstream returned no access_token").into_response();
+    };
+
+    let mut code_bytes = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut code_bytes);
+    let mcp_code = URL_SAFE_NO_PAD.encode(code_bytes);
+
+    {
+        let mut guard = proxy.auth_codes.lock().unwrap();
+        let now = Instant::now();
+        guard.retain(|_, v| v.expires_at > now);
+        guard.insert(
+            mcp_code.clone(),
+            IssuedAuthCode {
+                client_id: txn.client_id,
+                redirect_uri: txn.client_redirect_uri,
+                code_challenge: txn.code_challenge,
+                code_challenge_method: txn.code_challenge_method,
+                upstream: UpstreamTokens {
+                    access_token,
+                    refresh_token: token_res.refresh_token,
+                    expires_in: token_res.expires_in,
+                    id_token: token_res.id_token,
+                    scope: token_res.scope,
+                },
+                expires_at: now + Duration::from_secs(300),
+            },
+        );
+    }
+
+    client_redirect
+        .query_pairs_mut()
+        .append_pair("code", &mcp_code);
+    if let Some(st) = txn.client_state {
+        client_redirect.query_pairs_mut().append_pair("state", &st);
+    }
+    Redirect::temporary(client_redirect.as_str()).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TokenRequestForm {
+    pub grant_type: String,
+    pub code: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub client_id: Option<String>,
+    pub code_verifier: Option<String>,
+    pub refresh_token: Option<String>,
+}
+
+fn verify_pkce(challenge: &str, method: Option<&str>, verifier: Option<&str>) -> bool {
+    let Some(v) = verifier else {
+        return false;
+    };
+    match method.unwrap_or("plain") {
+        "S256" => {
+            let digest = Sha256::digest(v.as_bytes());
+            URL_SAFE_NO_PAD.encode(digest) == challenge
+        }
+        _ => v == challenge,
+    }
+}
+
+pub async fn token_handler(
+    State(proxy): State<std::sync::Arc<OAuthProxy>>,
+    Form(form): Form<TokenRequestForm>,
+) -> Response {
+    match form.grant_type.as_str() {
+        "authorization_code" => {
+            let Some(code) = form.code else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_request", "error_description": "Missing code" })),
+                )
+                    .into_response();
+            };
+
+            let entry = { proxy.auth_codes.lock().unwrap().remove(&code) };
+            let Some(entry) = entry else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant" })),
+                )
+                    .into_response();
+            };
+
+            if entry.expires_at < Instant::now() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "Code expired" })),
+                )
+                    .into_response();
+            }
+
+            if let Some(ref cid) = form.client_id
+                && cid != &entry.client_id
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_client" })),
+                )
+                    .into_response();
+            }
+
+            if let Some(ref ru) = form.redirect_uri
+                && ru != &entry.redirect_uri
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "Redirect URI mismatch" })),
+                )
+                    .into_response();
+            }
+
+            if let Some(ref challenge) = entry.code_challenge
+                && !verify_pkce(
+                    challenge,
+                    entry.code_challenge_method.as_deref(),
+                    form.code_verifier.as_deref(),
+                )
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant", "error_description": "PKCE verification failed" })),
+                )
+                    .into_response();
+            }
+
+            let swapped_access = proxy.issue_swapped_token(&entry.upstream);
+            let swapped_refresh = proxy.issue_swapped_token(&entry.upstream);
+            Json(json!({
+                "access_token": swapped_access,
+                "token_type": "Bearer",
+                "expires_in": proxy.access_token_ttl.as_secs(),
+                "refresh_token": swapped_refresh,
+                "scope": entry.upstream.scope.unwrap_or_else(|| REMOTE_SCOPES.join(" "))
+            }))
+            .into_response()
+        }
+        "refresh_token" => {
+            let Some(rt) = form.refresh_token else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_request" })),
+                )
+                    .into_response();
+            };
+            let Some(upstream) = proxy.load_upstream_tokens(&rt) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_grant" })),
+                )
+                    .into_response();
+            };
+            let swapped_access = proxy.issue_swapped_token(&upstream);
+            Json(json!({
+                "access_token": swapped_access,
+                "token_type": "Bearer",
+                "expires_in": proxy.access_token_ttl.as_secs(),
+                "refresh_token": rt,
+                "scope": upstream.scope.unwrap_or_else(|| REMOTE_SCOPES.join(" "))
+            }))
+            .into_response()
+        }
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "unsupported_grant_type" })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_authorize_url_includes_offline_and_consent() {
+        let proxy = OAuthProxy::new(
+            reqwest::Client::new(),
+            "https://mcp.example.com".to_string(),
+            ClientSecrets {
+                client_id: "cid".to_string(),
+                client_secret: "csec".to_string(),
+            },
+            None,
+        );
+        let url = proxy.build_upstream_authorize_url("state123");
+        let parsed = url::Url::parse(&url).unwrap();
+        let params: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(params.get("access_type").map(String::as_str), Some("offline"));
+        assert_eq!(params.get("prompt").map(String::as_str), Some("consent"));
+        assert_eq!(params.get("state").map(String::as_str), Some("state123"));
+    }
+}
