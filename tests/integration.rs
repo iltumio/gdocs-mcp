@@ -480,3 +480,112 @@ async fn remote_http_routes_and_oauth_metadata() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::GONE);
 }
+
+/// Serves `response` verbatim to every connection, then closes it.
+async fn raw_http_server(response: &'static str) -> GoogleEndpoints {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 8192];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(response.as_bytes()).await;
+        }
+    });
+    GoogleEndpoints {
+        docs: base.clone(),
+        drive: base.clone(),
+        sheets: base.clone(),
+        gmail: base.clone(),
+        calendar: base.clone(),
+        script: base,
+    }
+}
+
+async fn call_tool(
+    endpoints: GoogleEndpoints,
+    name: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
+    let mut registry = ToolRegistry::new();
+    register_all_tools(
+        &mut registry,
+        &parse_enabled_tool_groups(Some("all")).unwrap(),
+    );
+    let ctx = ToolContext {
+        google: GoogleClients::new(
+            reqwest::Client::new(),
+            Arc::new(AuthProvider::Static(StaticTokenProvider::new("test-token"))),
+        )
+        .with_endpoints(endpoints),
+        is_remote: false,
+        base_url: None,
+        download_proxy: Arc::new(DownloadProxy::new()),
+    };
+    handle_rpc_request(
+        &registry,
+        Some(ctx),
+        JsonRpcRequest {
+            jsonrpc: Some("2.0".into()),
+            id: Some(json!(1)),
+            method: "tools/call".into(),
+            params: json!({ "name": name, "arguments": args }),
+        },
+    )
+    .await
+    .unwrap()
+    .result
+    .unwrap()
+}
+
+#[tokio::test]
+async fn interrupted_responses_are_errors_not_empty_results() {
+    const TRUNCATED: &str =
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 500\r\n\r\n{\"files\":[";
+    for (tool, args, may_have_applied) in [
+        ("listDocuments", json!({}), false),
+        (
+            "readSpreadsheet",
+            json!({ "spreadsheetId": "s", "range": "A1:B2" }),
+            false,
+        ),
+        (
+            "sendEmail",
+            json!({ "to": "a@example.com", "subject": "s", "body": "b" }),
+            true,
+        ),
+        (
+            "createMarkdownFile",
+            json!({ "title": "t", "content": "c" }),
+            true,
+        ),
+        (
+            "updateMarkdownFile",
+            json!({ "fileId": "f", "content": "c" }),
+            false,
+        ),
+    ] {
+        let result = call_tool(raw_http_server(TRUNCATED).await, tool, args).await;
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(result["isError"], true, "{tool}: {text}");
+        assert!(text.contains("interrupted"), "{tool}: {text}");
+        assert_eq!(text.contains("may have been applied"), may_have_applied, "{tool}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn empty_body_is_an_error_for_reads_but_fine_for_deletes() {
+    const EMPTY: &str = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    let read = call_tool(raw_http_server(EMPTY).await, "listDocuments", json!({})).await;
+    assert_eq!(read["isError"], true, "{read}");
+
+    const NO_CONTENT: &str = "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
+    let deleted = call_tool(
+        raw_http_server(NO_CONTENT).await,
+        "deleteDraft",
+        json!({ "draftId": "d" }),
+    )
+    .await;
+    assert!(deleted.get("isError").is_none(), "{deleted}");
+}

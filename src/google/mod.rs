@@ -143,19 +143,7 @@ impl GoogleClients {
                 }
             }
 
-            let text = resp.text().await.unwrap_or_default();
-            if !(200..300).contains(&status) {
-                return Err(parse_google_error(status, &text));
-            }
-            if text.trim().is_empty() {
-                return Ok(Value::Null);
-            }
-            let parsed: Value = serde_json::from_str(&text).map_err(|e| GoogleApiError {
-                status: Some(status),
-                message: format!("Invalid JSON response from Google API: {e}"),
-                raw_body: Some(text),
-            })?;
-            return Ok(parsed);
+            return read_json_response(&method, resp).await;
         }
     }
 
@@ -291,18 +279,7 @@ impl GoogleClients {
                 }
             }
 
-            let text = resp.text().await.unwrap_or_default();
-            if !(200..300).contains(&status) {
-                return Err(parse_google_error(status, &text));
-            }
-            if text.trim().is_empty() {
-                return Ok(Value::Null);
-            }
-            return serde_json::from_str(&text).map_err(|e| GoogleApiError {
-                status: Some(status),
-                message: format!("Invalid JSON response from Google API: {e}"),
-                raw_body: Some(text),
-            });
+            return read_json_response(&method, resp).await;
         }
     }
 
@@ -340,24 +317,56 @@ impl GoogleClients {
                 }
             }
 
-            let text = resp.text().await.unwrap_or_default();
-            if !(200..300).contains(&status) {
-                return Err(parse_google_error(status, &text));
-            }
-            if text.trim().is_empty() {
-                return Ok(Value::Null);
-            }
-            return serde_json::from_str(&text).map_err(|e| GoogleApiError {
-                status: Some(status),
-                message: format!("Invalid JSON response from Google API: {e}"),
-                raw_body: Some(text),
-            });
+            return read_json_response(&method, resp).await;
         }
     }
 }
 
 pub fn url_encode_segment(segment: &str) -> String {
     url::form_urlencoded::byte_serialize(segment.as_bytes()).collect()
+}
+
+/// Reads a JSON API response, never mistaking a broken body for an empty one.
+///
+/// An empty body is only valid for writes (e.g. `204 No Content` on deletes),
+/// where it yields `Value::Null`.
+async fn read_json_response(method: &Method, resp: reqwest::Response) -> ApiResult<Value> {
+    let status = resp.status().as_u16();
+    let body = resp.text().await;
+    if !(200..300).contains(&status) {
+        // The HTTP status is what matters here, even if the body was cut short.
+        return Err(parse_google_error(status, &body.unwrap_or_default()));
+    }
+
+    let is_read = method == Method::GET;
+    let text = body.map_err(|e| GoogleApiError {
+        status: Some(status),
+        message: format!(
+            "The connection was interrupted while reading the Google API response: {e}.{}",
+            if is_read {
+                ""
+            } else {
+                " The change may have been applied: check before retrying."
+            }
+        ),
+        raw_body: None,
+    })?;
+
+    if text.trim().is_empty() {
+        if is_read {
+            return Err(GoogleApiError {
+                status: Some(status),
+                message: "Google API returned an empty response.".to_string(),
+                raw_body: None,
+            });
+        }
+        return Ok(Value::Null);
+    }
+    serde_json::from_str(&text).map_err(|e| GoogleApiError {
+        status: Some(status),
+        message: format!("Invalid JSON response from Google API: {e}"),
+        raw_body: Some(text),
+    })
 }
 
 fn parse_google_error(status: u16, body: &str) -> GoogleApiError {

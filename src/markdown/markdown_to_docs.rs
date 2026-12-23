@@ -76,6 +76,8 @@ struct PendingListItem {
     end_index: Option<i64>,
     bullet_preset: &'static str,
     task_prefix_processed: bool,
+    /// Where the item's own text begins, after the nesting tabs.
+    content_start: i64,
 }
 
 struct CodeBlockRange {
@@ -116,6 +118,7 @@ struct ConversionContext<'a> {
     in_table_cell: bool,
     in_code_block: bool,
     code_block_buf: String,
+    html_block_buf: String,
     tab_id: Option<&'a str>,
     current_paragraph_start: Option<i64>,
     current_heading_level: Option<usize>,
@@ -234,6 +237,58 @@ impl<'a> ConversionContext<'a> {
                 end_index: end,
                 formatting,
             });
+        }
+    }
+
+    /// Ends the current paragraph and extends the open list item over it.
+    fn close_paragraph(&mut self) {
+        if !self.last_insert_ends_with_newline() {
+            self.insert_text("\n");
+        }
+        if let Some(&open_idx) = self.open_list_item_stack.last() {
+            let end = if self.last_insert_ends_with_newline() {
+                self.current_index - 1
+            } else {
+                self.current_index
+            };
+            let item = &mut self.pending_list_items[open_idx];
+            if end > item.start_index {
+                item.end_index = Some(end);
+            }
+        }
+        if let Some(start) = self.current_paragraph_start.take()
+            && self.list_stack.is_empty()
+        {
+            self.normal_paragraph_ranges
+                .push((start, self.current_index));
+        }
+    }
+
+    /// Ends the text of a tight list item. The parser emits no paragraph events
+    /// for it, so it must be closed before a nested block or the item's end.
+    fn close_tight_item_text(&mut self) {
+        if let Some(&open_idx) = self.open_list_item_stack.last()
+            && self.current_index > self.pending_list_items[open_idx].content_start
+            && !self.last_insert_ends_with_newline()
+        {
+            self.close_paragraph();
+        }
+    }
+
+    /// Writes an HTML block as literal text: lines are joined like soft breaks
+    /// and blank lines separate paragraphs.
+    fn flush_html_block(&mut self) {
+        let html = std::mem::take(&mut self.html_block_buf);
+        let lines: Vec<&str> = html.lines().map(str::trim).collect();
+        for paragraph in lines.split(|line| line.is_empty()) {
+            if paragraph.is_empty() {
+                continue;
+            }
+            if self.list_stack.is_empty() {
+                self.current_paragraph_start = Some(self.current_index);
+            }
+            self.emit_text(&paragraph.join(" "));
+            self.close_paragraph();
         }
     }
 
@@ -676,6 +731,7 @@ pub fn convert_markdown_to_requests(
         in_table_cell: false,
         in_code_block: false,
         code_block_buf: String::new(),
+        html_block_buf: String::new(),
         tab_id,
         current_paragraph_start: None,
         current_heading_level: None,
@@ -684,6 +740,22 @@ pub fn convert_markdown_to_requests(
     };
 
     for event in parser {
+        if matches!(
+            event,
+            Event::Rule
+                | Event::Start(
+                    Tag::Paragraph
+                        | Tag::Heading { .. }
+                        | Tag::BlockQuote(_)
+                        | Tag::CodeBlock(_)
+                        | Tag::HtmlBlock
+                        | Tag::List(_)
+                        | Tag::Table(_)
+                )
+        ) {
+            ctx.close_tight_item_text();
+        }
+
         match event {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {
@@ -741,6 +813,7 @@ pub fn convert_markdown_to_requests(
                             end_index: None,
                             bullet_preset: preset,
                             task_prefix_processed: false,
+                            content_start: ctx.current_index,
                         });
                         let idx = ctx.pending_list_items.len() - 1;
                         ctx.open_list_item_stack.push(idx);
@@ -806,33 +879,14 @@ pub fn convert_markdown_to_requests(
                     ctx.current_heading_level = None;
                     ctx.current_paragraph_start = None;
                 }
-                TagEnd::Paragraph => {
-                    let pstart = ctx.current_paragraph_start;
-                    if !ctx.last_insert_ends_with_newline() {
-                        ctx.insert_text("\n");
-                    }
-                    if let Some(&open_idx) = ctx.open_list_item_stack.last() {
-                        let end_idx = if ctx.last_insert_ends_with_newline() {
-                            ctx.current_index - 1
-                        } else {
-                            ctx.current_index
-                        };
-                        if end_idx > ctx.pending_list_items[open_idx].start_index {
-                            ctx.pending_list_items[open_idx].end_index = Some(end_idx);
-                        }
-                    }
-                    if let Some(ps) = pstart
-                        && ctx.list_stack.is_empty()
-                    {
-                        ctx.normal_paragraph_ranges.push((ps, ctx.current_index));
-                    }
-                    ctx.current_paragraph_start = None;
-                }
+                TagEnd::Paragraph => ctx.close_paragraph(),
+                TagEnd::HtmlBlock => ctx.flush_html_block(),
                 TagEnd::Strong => ctx.pop_formatting(|s| s.bold.is_some()),
                 TagEnd::Emphasis => ctx.pop_formatting(|s| s.italic.is_some()),
                 TagEnd::Strikethrough => ctx.pop_formatting(|s| s.strikethrough.is_some()),
                 TagEnd::Link => ctx.pop_formatting(|s| s.link.is_some()),
                 TagEnd::Item => {
+                    ctx.close_tight_item_text();
                     if let Some(open_idx) = ctx.open_list_item_stack.pop() {
                         if ctx.pending_list_items[open_idx].end_index.is_none() {
                             let end_idx = if ctx.last_insert_ends_with_newline() {
@@ -900,6 +954,8 @@ pub fn convert_markdown_to_requests(
                 _ => {}
             },
             Event::Text(text) => ctx.emit_text(&text),
+            Event::Html(html) => ctx.html_block_buf.push_str(&html),
+            Event::InlineHtml(html) => ctx.emit_text(&html),
             Event::Code(code) => {
                 ctx.formatting_stack.push(FormattingState {
                     code: Some(true),
@@ -1010,5 +1066,108 @@ mod tests {
                 .and_then(|v| v.as_str())
                 == Some("BULLET_CHECKBOX")
         }));
+    }
+
+    /// Applies the `insertText` requests in order, as the Docs API would.
+    fn inserted_text(reqs: &[Value]) -> String {
+        let mut units: Vec<u16> = Vec::new();
+        for it in reqs.iter().filter_map(|r| r.get("insertText")) {
+            let at = it["location"]["index"].as_i64().unwrap() as usize - 1;
+            units.splice(at..at, it["text"].as_str().unwrap().encode_utf16());
+        }
+        String::from_utf16(&units).unwrap()
+    }
+
+    fn convert(md: &str) -> Vec<Value> {
+        convert_markdown_to_requests(md, 1, None, ConversionOptions::default()).unwrap()
+    }
+
+    /// `(text covered, preset)` for every bullet range, in document order.
+    fn bullets(reqs: &[Value]) -> Vec<(String, String)> {
+        let units: Vec<u16> = inserted_text(reqs).encode_utf16().collect();
+        let mut out: Vec<(usize, String, String)> = reqs
+            .iter()
+            .filter_map(|r| r.get("createParagraphBullets"))
+            .map(|b| {
+                let start = b["range"]["startIndex"].as_i64().unwrap() as usize - 1;
+                let end = b["range"]["endIndex"].as_i64().unwrap() as usize - 1;
+                (
+                    start,
+                    String::from_utf16(&units[start..end]).unwrap(),
+                    b["bulletPreset"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        out.sort();
+        out.into_iter().map(|(_, t, p)| (t, p)).collect()
+    }
+
+    #[test]
+    fn nested_tight_list_items_get_their_own_paragraph() {
+        let reqs = convert("- a\n- b\n  - c\n    - d\n- e");
+        assert_eq!(inserted_text(&reqs), "a\nb\n\tc\n\t\td\ne\n");
+        assert_eq!(
+            bullets(&reqs),
+            vec![(
+                "a\nb\n\tc\n\t\td\ne".to_string(),
+                "BULLET_DISC_CIRCLE_SQUARE".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn nested_list_keeps_parent_and_child_presets_apart() {
+        let reqs = convert("1. a\n2. b\n   - c\n3. d");
+        assert_eq!(inserted_text(&reqs), "a\nb\n\tc\nd\n");
+        assert_eq!(
+            bullets(&reqs),
+            vec![
+                ("a\nb".into(), "NUMBERED_DECIMAL_ALPHA_ROMAN".into()),
+                ("\tc".into(), "BULLET_DISC_CIRCLE_SQUARE".into()),
+                ("d".into(), "NUMBERED_DECIMAL_ALPHA_ROMAN".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn blocks_inside_tight_items_start_on_a_new_line() {
+        assert_eq!(inserted_text(&convert("- a\n  > q\n- b")), "a\nq\nb\n");
+        assert_eq!(inserted_text(&convert("- a\n  # h\n- b")), "a\nh\nb\n");
+    }
+
+    #[test]
+    fn code_block_in_tight_item_is_not_part_of_the_bullet() {
+        let reqs = convert("- a\n  ```\n  x\n  ```\n- b");
+        let b = &reqs
+            .iter()
+            .filter_map(|r| r.get("createParagraphBullets"))
+            .last()
+            .unwrap()["range"];
+        assert_eq!((&b["startIndex"], &b["endIndex"]), (&json!(1), &json!(2)));
+    }
+
+    #[test]
+    fn html_is_kept_as_literal_text() {
+        for (md, expected) in [
+            ("<div>block</div>\n\npara", "<div>block</div>\npara\n"),
+            ("<b>html</b> in <br> x", "<b>html</b> in <br> x\n"),
+            ("<div>\n  one\n</div>", "<div> one </div>\n"),
+            ("<div>\r\none\r\n</div>\r\n", "<div> one </div>\n"),
+            ("<!-- note -->\n\nx", "<!-- note -->\nx\n"),
+            ("<pre>\na\n\nb\n</pre>", "<pre> a\nb </pre>\n"),
+            ("- a\n  <div>x</div>\n- b", "a\n<div>x</div>\nb\n"),
+        ] {
+            assert_eq!(inserted_text(&convert(md)), expected, "input: {md:?}");
+        }
+    }
+
+    #[test]
+    fn html_in_table_cells_is_kept() {
+        let reqs = convert("| a |\n|---|\n| x<br>y |");
+        let cell: String = reqs
+            .iter()
+            .filter_map(|r| r["insertText"]["text"].as_str())
+            .collect();
+        assert!(cell.contains("x<br>y"), "{cell:?}");
     }
 }
