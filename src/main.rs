@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gdoc_mcp::auth::{AuthProvider, ClientSecrets, LocalTokenProvider, run_auth_flow};
-use gdoc_mcp::config::{allowed_domains, is_remote_mode, parse_stateless_flag};
+use gdoc_mcp::config::{allowed_domains, is_remote_mode, parse_stateless_flag, token_store};
 use gdoc_mcp::google::{GoogleClients, http_client};
 use gdoc_mcp::mcp::download_proxy::DownloadProxy;
 use gdoc_mcp::mcp::http::{HttpServerState, run_http_server};
@@ -163,13 +163,22 @@ async fn main() {
         let base_url = std::env::var("BASE_URL").unwrap();
         let client_id = std::env::var("GOOGLE_CLIENT_ID").unwrap();
         let client_secret = std::env::var("GOOGLE_CLIENT_SECRET").unwrap();
-        let encryption_key = std::env::var("TOKEN_ENCRYPTION_KEY").ok();
+        let encryption_key = std::env::var("TOKEN_ENCRYPTION_KEY")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let token_store = match token_store(encryption_key.is_some()) {
+            Ok(path) => path,
+            Err(err) => {
+                tracing::error!("FATAL: {err}");
+                std::process::exit(1);
+            }
+        };
         let port: u16 = std::env::var("PORT")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(8080);
 
-        let oauth_proxy = Arc::new(OAuthProxy::new(
+        let mut oauth_proxy = OAuthProxy::new(
             http.clone(),
             base_url,
             ClientSecrets {
@@ -177,7 +186,29 @@ async fn main() {
                 client_secret,
             },
             encryption_key,
-        ));
+        );
+        let mut persistent = false;
+        if let Some(store) = token_store {
+            let path = store.path.display();
+            match oauth_proxy.use_token_store(store.path.clone()) {
+                Ok(()) => {
+                    persistent = true;
+                    tracing::info!("Tokens are kept, encrypted, in {path}");
+                }
+                Err(err) if store.required => {
+                    tracing::error!("FATAL: Cannot use token store {path}: {err}");
+                    std::process::exit(1);
+                }
+                Err(err) => tracing::warn!("Cannot use token store {path}: {err}"),
+            }
+        }
+        if !persistent {
+            tracing::warn!(
+                "Tokens are kept in memory only: users must sign in again after every restart. \
+                 Set TOKEN_ENCRYPTION_KEY, and TOKEN_STORE_PATH to a writable file, to avoid it."
+            );
+        }
+        let oauth_proxy = Arc::new(oauth_proxy);
 
         let domains = allowed_domains();
         if !domains.is_empty() {

@@ -2,7 +2,7 @@
 
 A pure Rust rewrite of [a-bonus/google-docs-mcp](https://github.com/a-bonus/google-docs-mcp) — a Model Context Protocol (MCP) server for **Google Docs, Google Sheets, Google Drive, Gmail, Google Calendar, and Google Apps Script**.
 
-Built with zero C/C++ TLS or crypto dependencies (`reqwest` + `rustls`, `axum`, `tokio`, `aes-gcm`, `rsa`, `pulldown-cmark`).
+Built on `reqwest` + `rustls`, `axum`, `tokio`, `aes-gcm`, `rsa` and `pulldown-cmark`; no OpenSSL.
 
 ## Features
 
@@ -67,7 +67,8 @@ PORT=8080 \
 Optional:
 - `MCP_STATELESS=true` — disable in-memory session tracking for serverless deployments
 - `ALLOWED_DOMAINS=example.com` — restrict access by Google Workspace `hd` claim
-- `TOKEN_ENCRYPTION_KEY=...` — stable AES-256-GCM key for swapped OAuth tokens and client registrations
+- `TOKEN_ENCRYPTION_KEY=...` — stable AES-256-GCM key for swapped OAuth tokens and client registrations. With it, users stay signed in across restarts
+- `TOKEN_STORE_PATH=/data/tokens.json` — file for the encrypted tokens (default: `remote-tokens.json` in the config directory). Put it on a persistent volume, and do not share it between server instances
 
 ## Testing
 

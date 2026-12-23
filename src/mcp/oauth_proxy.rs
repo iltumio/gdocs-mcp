@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -44,10 +45,42 @@ struct IssuedAuthCode {
     expires_at: Instant,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredSwappedToken {
     encrypted_payload: String,
-    expires_at: Instant,
+    /// Unix time in seconds, so it still means something after a restart.
+    expires_at: u64,
+}
+
+/// Issued tokens by SHA-256 of the token: whoever reads the store cannot use them.
+type TokenMap = HashMap<String, StoredSwappedToken>;
+
+fn token_key(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Replaces the file in one step, so a crash cannot leave half of it.
+fn save_token_map(path: &Path, tokens: &TokenMap) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    file.write_all(&serde_json::to_vec(tokens)?)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)
 }
 
 /// A client registration. It travels encrypted inside the `client_id` itself, so
@@ -90,7 +123,8 @@ pub struct OAuthProxy {
     encryption_key: [u8; 32],
     transactions: Mutex<HashMap<String, PendingAuthTransaction>>,
     auth_codes: Mutex<HashMap<String, IssuedAuthCode>>,
-    tokens: Mutex<HashMap<String, StoredSwappedToken>>,
+    tokens: Mutex<TokenMap>,
+    token_store: Option<PathBuf>,
 }
 
 impl OAuthProxy {
@@ -121,7 +155,30 @@ impl OAuthProxy {
             transactions: Mutex::new(HashMap::new()),
             auth_codes: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
+            token_store: None,
         }
+    }
+
+    /// Keeps issued tokens in a file, so users stay signed in across restarts.
+    /// Needs a stable encryption key, and one server process per file.
+    pub fn use_token_store(&mut self, path: PathBuf) -> std::io::Result<()> {
+        let mut tokens: TokenMap = match std::fs::read(&path) {
+            Ok(data) => serde_json::from_slice(&data)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                TokenMap::new()
+            }
+            Err(e) => return Err(e),
+        };
+        let now = unix_now();
+        tokens.retain(|_, t| t.expires_at > now);
+        // Report an unwritable location now, not at the first sign-in.
+        save_token_map(&path, &tokens)?;
+        self.tokens = Mutex::new(tokens);
+        self.token_store = Some(path);
+        Ok(())
     }
 
     pub fn authorization_server_metadata(&self) -> Value {
@@ -204,10 +261,9 @@ impl OAuthProxy {
     }
 
     pub fn load_upstream_tokens(&self, bearer_token: &str) -> Option<UpstreamTokens> {
-        let mut guard = self.tokens.lock().unwrap();
-        let entry = guard.get(bearer_token)?;
-        if entry.expires_at < Instant::now() {
-            guard.remove(bearer_token);
+        let guard = self.tokens.lock().unwrap();
+        let entry = guard.get(&token_key(bearer_token))?;
+        if entry.expires_at <= unix_now() {
             return None;
         }
         self.decrypt_json(&entry.encrypted_payload)
@@ -219,15 +275,20 @@ impl OAuthProxy {
         let token = URL_SAFE_NO_PAD.encode(bytes);
         if let Some(encrypted_payload) = self.encrypt_json(upstream) {
             let mut guard = self.tokens.lock().unwrap();
-            let now = Instant::now();
+            let now = unix_now();
             guard.retain(|_, v| v.expires_at > now);
             guard.insert(
-                token.clone(),
+                token_key(&token),
                 StoredSwappedToken {
                     encrypted_payload,
-                    expires_at: now + self.access_token_ttl,
+                    expires_at: now + self.access_token_ttl.as_secs(),
                 },
             );
+            if let Some(path) = &self.token_store
+                && let Err(e) = save_token_map(path, &guard)
+            {
+                tracing::error!("Failed to save tokens to {}: {e}", path.display());
+            }
         }
         token
     }
@@ -649,6 +710,55 @@ mod tests {
         for forged in ["", "mcp_", "mcp_00", "mcp_€€€€€€€€€€€€€€€€€€€€", "abc"] {
             assert!(proxy(Some("k")).load_client(forged).is_none(), "{forged}");
         }
+    }
+
+    #[test]
+    fn tokens_survive_restarts_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/tokens.json");
+        let start = |key| {
+            let mut proxy = proxy(Some(key));
+            proxy.use_token_store(path.clone()).unwrap();
+            proxy
+        };
+        let upstream = UpstreamTokens {
+            access_token: "google-access".to_string(),
+            refresh_token: Some("google-refresh".to_string()),
+            expires_in: None,
+            id_token: None,
+            scope: None,
+        };
+
+        let token = start("k").issue_swapped_token(&upstream);
+        let loaded = start("k").load_upstream_tokens(&token).unwrap();
+        assert_eq!(loaded.refresh_token.as_deref(), Some("google-refresh"));
+        assert!(start("k").load_upstream_tokens("other").is_none());
+        assert!(start("wrong").load_upstream_tokens(&token).is_none());
+
+        let stored = std::fs::read_to_string(&path).unwrap();
+        for secret in [token.as_str(), "google-access", "google-refresh"] {
+            assert!(!stored.contains(secret));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // Expired tokens are refused, and dropped at the next start.
+        let expired = OAuthProxy {
+            access_token_ttl: Duration::ZERO,
+            ..start("k")
+        };
+        let old = expired.issue_swapped_token(&upstream);
+        assert!(expired.load_upstream_tokens(&old).is_none());
+        assert_eq!(start("k").tokens.lock().unwrap().len(), 1);
+
+        // A damaged file is reported, never overwritten.
+        std::fs::write(&path, "{broken").unwrap();
+        assert!(proxy(Some("k")).use_token_store(path.clone()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
     }
 
     #[test]
