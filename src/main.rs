@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gdoc_mcp::auth::{AuthProvider, ClientSecrets, LocalTokenProvider, run_auth_flow};
 use gdoc_mcp::config::{allowed_domains, is_remote_mode, parse_stateless_flag};
-use gdoc_mcp::google::GoogleClients;
+use gdoc_mcp::google::{GoogleClients, http_client};
 use gdoc_mcp::mcp::download_proxy::DownloadProxy;
 use gdoc_mcp::mcp::http::{HttpServerState, run_http_server};
 use gdoc_mcp::mcp::oauth_proxy::OAuthProxy;
@@ -143,10 +143,7 @@ async fn main() {
     );
     let registry = Arc::new(registry);
 
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .expect("Failed to construct HTTP client");
+    let http = http_client();
 
     let download_proxy = Arc::new(DownloadProxy::new());
 

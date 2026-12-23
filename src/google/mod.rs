@@ -6,8 +6,10 @@ pub mod script;
 pub mod sheets;
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use reqwest::Method;
+use rand::Rng;
+use reqwest::{Method, RequestBuilder, Response};
 use serde_json::Value;
 
 use crate::auth::AuthProvider;
@@ -59,11 +61,28 @@ impl From<GoogleApiError> for ToolError {
 
 pub type ApiResult<T = Value> = Result<T, GoogleApiError>;
 
+/// Limit for a whole JSON request. Downloads have none, only the client's limit
+/// on how long the connection may stay silent.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_RETRIES: u32 = 3;
+/// Longest `Retry-After` worth waiting for: MCP clients give up on slow calls.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(20);
+
+/// HTTP client for Google. No overall timeout, which would cut long downloads.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(REQUEST_TIMEOUT)
+        .build()
+        .expect("Failed to construct HTTP client")
+}
+
 #[derive(Clone)]
 pub struct GoogleClients {
     pub http: reqwest::Client,
     pub auth: Arc<AuthProvider>,
     pub endpoints: GoogleEndpoints,
+    retry_delay: Duration,
 }
 
 impl GoogleClients {
@@ -72,7 +91,14 @@ impl GoogleClients {
             http,
             auth,
             endpoints: GoogleEndpoints::default(),
+            retry_delay: Duration::from_secs(1),
         }
+    }
+
+    /// Wait before the first retry; it doubles each time. Defaults to one second.
+    pub fn with_retry_delay(mut self, delay: Duration) -> Self {
+        self.retry_delay = delay;
+        self
     }
 
     pub fn with_endpoints(mut self, endpoints: GoogleEndpoints) -> Self {
@@ -112,6 +138,93 @@ impl GoogleClients {
         script::ScriptApi { client: self.clone() }
     }
 
+    /// Waits before retry number `retry` (from 0), or returns false if the server
+    /// asks for a longer wait than is reasonable.
+    async fn wait_before_retry(&self, retry: u32, retry_after: Option<Duration>) -> bool {
+        if retry_after.is_some_and(|d| d > MAX_RETRY_AFTER) {
+            return false;
+        }
+        let jitter = rand::thread_rng().gen_range(1.0..1.25);
+        let backoff = (self.retry_delay * 2u32.pow(retry)).mul_f64(jitter);
+        tokio::time::sleep(retry_after.unwrap_or_default().max(backoff)).await;
+        true
+    }
+
+    /// Sends a request and returns the response if its status is a success.
+    ///
+    /// Refreshes the access token once on a 401. Temporary failures are retried,
+    /// but a write only when it cannot have been applied: retrying it otherwise
+    /// could send the same email twice.
+    async fn send(
+        &self,
+        method: &Method,
+        url: &str,
+        query: &[(&str, String)],
+        prepare: impl Fn(RequestBuilder) -> RequestBuilder,
+    ) -> ApiResult<Response> {
+        let is_read = method == Method::GET;
+        let mut refreshed = false;
+        let mut retry = 0;
+        loop {
+            let token = self.access_token().await?;
+            let request = self
+                .http
+                .request(method.clone(), url)
+                .bearer_auth(&token)
+                .query(query);
+
+            let resp = match prepare(request).send().await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    let not_sent = e.is_connect();
+                    if (not_sent || (is_read && !e.is_timeout()))
+                        && retry < MAX_RETRIES
+                        && self.wait_before_retry(retry, None).await
+                    {
+                        retry += 1;
+                        continue;
+                    }
+                    return Err(GoogleApiError {
+                        status: None,
+                        message: format!(
+                            "HTTP request failed: {}.{}",
+                            describe_error(&e),
+                            if is_read || not_sent { "" } else { MAY_HAVE_APPLIED }
+                        ),
+                        raw_body: None,
+                    });
+                }
+            };
+
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(resp);
+            }
+            if status == 401 && !refreshed && matches!(self.auth.refresh().await, Ok(Some(_))) {
+                refreshed = true;
+                continue;
+            }
+
+            let retry_after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()?.parse().ok())
+                .map(Duration::from_secs);
+            // The HTTP status is what matters here, even if the body was cut short.
+            let body = resp.text().await.unwrap_or_default();
+            let temporary = is_rate_limited(status.as_u16(), &body)
+                || (is_read && matches!(status.as_u16(), 408 | 500 | 502 | 503 | 504));
+            if temporary
+                && retry < MAX_RETRIES
+                && self.wait_before_retry(retry, retry_after).await
+            {
+                retry += 1;
+                continue;
+            }
+            return Err(parse_google_error(status.as_u16(), &body));
+        }
+    }
+
     pub async fn request_json(
         &self,
         method: Method,
@@ -119,31 +232,29 @@ impl GoogleClients {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> ApiResult<Value> {
-        let mut attempt = 0;
+        let mut retry = 0;
         loop {
-            let token = self.access_token().await?;
-            let mut req = self.http.request(method.clone(), url).bearer_auth(&token);
-            if !query.is_empty() {
-                req = req.query(query);
-            }
-            if let Some(b) = body {
-                req = req.json(b);
-            }
-            let resp = req.send().await.map_err(|e| GoogleApiError {
-                status: None,
-                message: format!("HTTP request failed: {e}"),
-                raw_body: None,
-            })?;
-
-            let status = resp.status().as_u16();
-            if status == 401 && attempt == 0 {
-                if let Ok(Some(_)) = self.auth.refresh().await {
-                    attempt += 1;
-                    continue;
+            let resp = self
+                .send(&method, url, query, |req| {
+                    let req = req.timeout(REQUEST_TIMEOUT);
+                    match body {
+                        Some(b) => req.json(b),
+                        None => req,
+                    }
+                })
+                .await?;
+            match read_json_response(&method, resp).await {
+                // Broken body: only a read can be repeated safely.
+                Err(e)
+                    if method == Method::GET
+                        && e.raw_body.is_none()
+                        && retry < MAX_RETRIES
+                        && self.wait_before_retry(retry, None).await =>
+                {
+                    retry += 1;
                 }
+                result => return result,
             }
-
-            return read_json_response(&method, resp).await;
         }
     }
 
@@ -153,45 +264,19 @@ impl GoogleClients {
         url: &str,
         query: &[(&str, String)],
     ) -> ApiResult<(bytes::Bytes, Option<String>)> {
-        let mut attempt = 0;
-        loop {
-            let token = self.access_token().await?;
-            let mut req = self.http.request(method.clone(), url).bearer_auth(&token);
-            if !query.is_empty() {
-                req = req.query(query);
-            }
-            let resp = req.send().await.map_err(|e| GoogleApiError {
-                status: None,
-                message: format!("HTTP request failed: {e}"),
-                raw_body: None,
-            })?;
-
-            let status = resp.status().as_u16();
-            if status == 401 && attempt == 0 {
-                if let Ok(Some(_)) = self.auth.refresh().await {
-                    attempt += 1;
-                    continue;
-                }
-            }
-
-            let content_type = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .map(ToString::to_string);
-
-            if !(200..300).contains(&status) {
-                let text = resp.text().await.unwrap_or_default();
-                return Err(parse_google_error(status, &text));
-            }
-
-            let data = resp.bytes().await.map_err(|e| GoogleApiError {
-                status: Some(status),
-                message: format!("Failed to read response bytes: {e}"),
-                raw_body: None,
-            })?;
-            return Ok((data, content_type));
-        }
+        let resp = self.send(&method, url, query, |req| req).await?;
+        let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let data = resp.bytes().await.map_err(|e| GoogleApiError {
+            status: Some(status),
+            message: format!("Failed to read response bytes: {}", describe_error(&e)),
+            raw_body: None,
+        })?;
+        Ok((data, content_type))
     }
 
     pub async fn request_stream(
@@ -199,35 +284,8 @@ impl GoogleClients {
         method: Method,
         url: &str,
         query: &[(&str, String)],
-    ) -> ApiResult<reqwest::Response> {
-        let mut attempt = 0;
-        loop {
-            let token = self.access_token().await?;
-            let mut req = self.http.request(method.clone(), url).bearer_auth(&token);
-            if !query.is_empty() {
-                req = req.query(query);
-            }
-            let resp = req.send().await.map_err(|e| GoogleApiError {
-                status: None,
-                message: format!("HTTP request failed: {e}"),
-                raw_body: None,
-            })?;
-
-            let status = resp.status().as_u16();
-            if status == 401 && attempt == 0 {
-                if let Ok(Some(_)) = self.auth.refresh().await {
-                    attempt += 1;
-                    continue;
-                }
-            }
-
-            if !(200..300).contains(&status) {
-                let text = resp.text().await.unwrap_or_default();
-                return Err(parse_google_error(status, &text));
-            }
-
-            return Ok(resp);
-        }
+    ) -> ApiResult<Response> {
+        self.send(&method, url, query, |req| req).await
     }
 
     pub async fn request_multipart_related(
@@ -252,35 +310,8 @@ impl GoogleClients {
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
         let content_type = format!("multipart/related; boundary={boundary}");
-
-        let mut attempt = 0;
-        loop {
-            let token = self.access_token().await?;
-            let mut req = self
-                .http
-                .request(method.clone(), url)
-                .bearer_auth(&token)
-                .header(reqwest::header::CONTENT_TYPE, &content_type)
-                .body(body.clone());
-            if !query.is_empty() {
-                req = req.query(query);
-            }
-            let resp = req.send().await.map_err(|e| GoogleApiError {
-                status: None,
-                message: format!("Multipart upload request failed: {e}"),
-                raw_body: None,
-            })?;
-
-            let status = resp.status().as_u16();
-            if status == 401 && attempt == 0 {
-                if let Ok(Some(_)) = self.auth.refresh().await {
-                    attempt += 1;
-                    continue;
-                }
-            }
-
-            return read_json_response(&method, resp).await;
-        }
+        self.request_media_upload(method, url, query, &content_type, &body)
+            .await
     }
 
     pub async fn request_media_upload(
@@ -291,63 +322,57 @@ impl GoogleClients {
         media_mime: &str,
         media_bytes: &[u8],
     ) -> ApiResult<Value> {
-        let mut attempt = 0;
-        loop {
-            let token = self.access_token().await?;
-            let mut req = self
-                .http
-                .request(method.clone(), url)
-                .bearer_auth(&token)
-                .header(reqwest::header::CONTENT_TYPE, media_mime)
-                .body(media_bytes.to_vec());
-            if !query.is_empty() {
-                req = req.query(query);
-            }
-            let resp = req.send().await.map_err(|e| GoogleApiError {
-                status: None,
-                message: format!("Media upload request failed: {e}"),
-                raw_body: None,
-            })?;
-
-            let status = resp.status().as_u16();
-            if status == 401 && attempt == 0 {
-                if let Ok(Some(_)) = self.auth.refresh().await {
-                    attempt += 1;
-                    continue;
-                }
-            }
-
-            return read_json_response(&method, resp).await;
-        }
+        let body = bytes::Bytes::copy_from_slice(media_bytes);
+        let resp = self
+            .send(&method, url, query, |req| {
+                req.header(reqwest::header::CONTENT_TYPE, media_mime)
+                    .body(body.clone())
+            })
+            .await?;
+        read_json_response(&method, resp).await
     }
+}
+
+const MAY_HAVE_APPLIED: &str =
+    " The change may have been applied: check before retrying.";
+
+/// The error with its cause: reqwest's own text only says "error sending request".
+fn describe_error(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(cause) = source {
+        text = format!("{text}: {cause}");
+        source = cause.source();
+    }
+    text
+}
+
+/// Rate limits are refusals, so even writes can be retried. Drive, Gmail and
+/// Calendar also report them as 403. A daily quota does not come back in seconds.
+fn is_rate_limited(status: u16, body: &str) -> bool {
+    status == 429
+        || (status == 403
+            && (body.contains("\"rateLimitExceeded\"")
+                || body.contains("\"userRateLimitExceeded\"")))
 }
 
 pub fn url_encode_segment(segment: &str) -> String {
     url::form_urlencoded::byte_serialize(segment.as_bytes()).collect()
 }
 
-/// Reads a JSON API response, never mistaking a broken body for an empty one.
+/// Reads a successful JSON API response, never mistaking a broken body for an empty one.
 ///
 /// An empty body is only valid for writes (e.g. `204 No Content` on deletes),
 /// where it yields `Value::Null`.
-async fn read_json_response(method: &Method, resp: reqwest::Response) -> ApiResult<Value> {
+async fn read_json_response(method: &Method, resp: Response) -> ApiResult<Value> {
     let status = resp.status().as_u16();
-    let body = resp.text().await;
-    if !(200..300).contains(&status) {
-        // The HTTP status is what matters here, even if the body was cut short.
-        return Err(parse_google_error(status, &body.unwrap_or_default()));
-    }
-
     let is_read = method == Method::GET;
-    let text = body.map_err(|e| GoogleApiError {
+    let text = resp.text().await.map_err(|e| GoogleApiError {
         status: Some(status),
         message: format!(
-            "The connection was interrupted while reading the Google API response: {e}.{}",
-            if is_read {
-                ""
-            } else {
-                " The change may have been applied: check before retrying."
-            }
+            "The connection was interrupted while reading the Google API response: {}.{}",
+            describe_error(&e),
+            if is_read { "" } else { MAY_HAVE_APPLIED }
         ),
         raw_body: None,
     })?;

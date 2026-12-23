@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -527,7 +528,8 @@ async fn call_tool_in_mode(
             reqwest::Client::new(),
             Arc::new(AuthProvider::Static(StaticTokenProvider::new("test-token"))),
         )
-        .with_endpoints(endpoints),
+        .with_endpoints(endpoints)
+        .with_retry_delay(Duration::ZERO),
         is_remote,
         base_url: None,
         download_proxy: Arc::new(DownloadProxy::new()),
@@ -799,7 +801,8 @@ async fn a_crashing_tool_still_gets_a_reply() {
             reqwest::Client::new(),
             Arc::new(AuthProvider::Static(StaticTokenProvider::new("test-token"))),
         )
-        .with_endpoints(endpoints),
+        .with_endpoints(endpoints)
+        .with_retry_delay(Duration::ZERO),
         is_remote: false,
         base_url: None,
         download_proxy: Arc::new(DownloadProxy::new()),
@@ -866,4 +869,111 @@ async fn out_of_range_arguments_are_clear_errors() {
         assert_eq!(res["isError"], true, "{tool}: {text}");
         assert!(text.contains(expected), "{tool}: {text}");
     }
+}
+
+/// Mock API answering each request with the next `(status, body)`, then `{}`.
+async fn scripted_api(
+    answers: Vec<(u16, &'static str)>,
+) -> (GoogleEndpoints, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let app = Router::new().fallback(move || {
+        let n = counter.fetch_add(1, Ordering::SeqCst);
+        let (status, body) = answers.get(n).copied().unwrap_or((200, "{}"));
+        async move { (StatusCode::from_u16(status).unwrap(), body) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut endpoints, _) = image_api("").await;
+    endpoints.drive = base.clone();
+    endpoints.gmail = base;
+    (endpoints, calls)
+}
+
+#[tokio::test]
+async fn temporary_failures_are_retried_only_when_safe() {
+    const RATE_403: &str = r#"{"error":{"message":"slow down","errors":[{"reason":"userRateLimitExceeded"}]}}"#;
+    const DENIED_403: &str = r#"{"error":{"message":"no","errors":[{"reason":"forbidden"}]}}"#;
+    let read = ("listDocuments", json!({}));
+    let send = (
+        "sendEmail",
+        json!({ "to": "a@example.com", "subject": "s", "body": "b" }),
+    );
+    for ((tool, args), answers, calls_expected, ok) in [
+        (&read, vec![(503, "")], 2, true),
+        (&read, vec![(200, "")], 2, true),
+        (&read, vec![(503, ""); 9], 4, false),
+        (&read, vec![(403, DENIED_403)], 1, false),
+        (&read, vec![(404, "")], 1, false),
+        (&send, vec![(429, "")], 2, true),
+        (&send, vec![(403, RATE_403)], 2, true),
+        // The email may have left already: never send it twice.
+        (&send, vec![(503, "")], 1, false),
+        (&send, vec![(500, "")], 1, false),
+    ] {
+        let label = format!("{tool} {answers:?}");
+        let (endpoints, calls) = scripted_api(answers).await;
+        let res = call_tool(endpoints, tool, args.clone()).await;
+        let calls = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(calls, calls_expected, "{label}: {res}");
+        assert_eq!(res["isError"] != true, ok, "{label}: {res}");
+    }
+}
+
+#[tokio::test]
+async fn dropped_connections_retry_reads_but_not_writes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (tool, args, expected) in [
+        ("listDocuments", json!({}), 4),
+        (
+            "sendEmail",
+            json!({ "to": "a@example.com", "subject": "s", "body": "b" }),
+            1,
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = sock.read(&mut [0u8; 8192]).await;
+            }
+        });
+        let (mut endpoints, _) = image_api("").await;
+        endpoints.drive = base.clone();
+        endpoints.gmail = base;
+        let res = call_tool(endpoints, tool, args).await;
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert_eq!(res["isError"], true, "{text}");
+        assert_eq!(calls.load(Ordering::SeqCst), expected, "{text}");
+        assert_eq!(text.contains("may have been applied"), tool == "sendEmail", "{text}");
+    }
+}
+
+#[tokio::test]
+async fn every_tool_rejects_unknown_arguments() {
+    let mut registry = ToolRegistry::new();
+    register_all_tools(
+        &mut registry,
+        &parse_enabled_tool_groups(Some("all")).unwrap(),
+    );
+    let names: Vec<String> = registry.tool_names().iter().map(|n| n.to_string()).collect();
+    for name in names {
+        let (endpoints, log) = image_api("").await;
+        let res = call_tool(endpoints, &name, json!({ "bogusArg": 1 })).await;
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Unrecognized key(s) in object: 'bogusArg'"), "{name}: {text}");
+        assert!(log.lock().unwrap().is_empty(), "{name}");
+    }
+
+    let (endpoints, _) = image_api("").await;
+    let args = json!({ "spreadsheetId": "s", "columnWidths": [{ "column": "A", "widht": 5 }] });
+    let res = call_tool(endpoints, "setColumnWidths", args).await;
+    let text = res["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("'widht' at columnWidths[0]"), "{text}");
 }

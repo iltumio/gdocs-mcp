@@ -62,6 +62,59 @@ pub struct ToolDef {
     pub handler: ToolHandler,
 }
 
+/// Rejects arguments the schema does not declare. A misspelled option would
+/// otherwise be ignored, and the tool would do something else than asked.
+fn reject_unknown_keys(schema: &Value, value: &Value, path: &str) -> ToolResult<()> {
+    match value {
+        Value::Object(fields) => {
+            let Some(known) = schema.get("properties").and_then(Value::as_object) else {
+                return Ok(());
+            };
+            if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+                let unknown: Vec<String> = fields
+                    .keys()
+                    .filter(|key| !known.contains_key(*key))
+                    .map(|key| format!("'{key}'"))
+                    .collect();
+                if !unknown.is_empty() {
+                    let at = if path.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" at {path}")
+                    };
+                    let known: Vec<&str> = known.keys().map(String::as_str).collect();
+                    return Err(ToolError::user(format!(
+                        "Unrecognized key(s) in object: {}{at}. Allowed: {}.",
+                        unknown.join(", "),
+                        known.join(", ")
+                    )));
+                }
+            }
+            for (key, field) in fields {
+                if let Some(field_schema) = known.get(key) {
+                    let path = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    reject_unknown_keys(field_schema, field, &path)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => match schema.get("items") {
+            Some(item_schema) => items
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, item)| {
+                    reject_unknown_keys(item_schema, item, &format!("{path}[{i}]"))
+                }),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 #[derive(Default)]
 pub struct ToolRegistry {
     order: Vec<String>,
@@ -99,12 +152,29 @@ impl ToolRegistry {
         Fut: Future<Output = ToolResult<String>> + Send + 'static,
     {
         let name = name.into();
+        let mut input_schema = input_schema;
+        if let Some(object) = input_schema.as_object_mut()
+            && object.contains_key("properties")
+        {
+            object
+                .entry("additionalProperties")
+                .or_insert(Value::Bool(false));
+        }
+        let schema = Arc::new(input_schema.clone());
+        let handler = Arc::new(handler);
         let def = Arc::new(ToolDef {
             name: name.clone(),
             description: description.into(),
             input_schema,
             annotations,
-            handler: Arc::new(move |args, ctx| Box::pin(handler(args, ctx))),
+            handler: Arc::new(move |args, ctx| {
+                let schema = schema.clone();
+                let handler = handler.clone();
+                Box::pin(async move {
+                    reject_unknown_keys(&schema, &args, "")?;
+                    handler(args, ctx).await
+                })
+            }),
         });
         if !self.tools.contains_key(&name) {
             self.order.push(name.clone());

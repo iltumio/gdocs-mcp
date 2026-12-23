@@ -352,7 +352,7 @@ pub async fn run_auth_flow() -> ToolResult<StoredTokenCredentials> {
     let _ = server_handle.await;
 
     // Exchange code for tokens
-    let http = reqwest::Client::new();
+    let http = crate::google::http_client();
     let token_res = exchange_code_for_tokens(&http, &secrets, &code, &redirect_uri).await?;
 
     if token_res.refresh_token.is_none() {
