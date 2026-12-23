@@ -579,7 +579,7 @@ pub fn build_replace_table_row_requests(
         .iter()
         .filter(|c| c.row_index == row_index)
         .collect();
-    row_cells.sort_by(|a, b| b.column_index.cmp(&a.column_index));
+    row_cells.sort_by_key(|cell| std::cmp::Reverse(cell.column_index));
 
     let mut out = Vec::new();
     for cell in row_cells {

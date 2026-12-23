@@ -665,7 +665,7 @@ impl<'a> ConversionContext<'a> {
             }
         }
 
-        merged.sort_by(|a, b| b.0.cmp(&a.0));
+        merged.sort_by_key(|item| std::cmp::Reverse(item.0));
         for (start, end, preset) in merged {
             let mut range = json!({ "startIndex": start, "endIndex": end });
             if let Some(tid) = self.tab_id {

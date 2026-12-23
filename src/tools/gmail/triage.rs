@@ -284,7 +284,7 @@ pub fn register_triage_inbox(registry: &mut ToolRegistry) {
                 .collect();
 
             let mut top_senders_vec: Vec<(String, usize)> = sender_counts.into_iter().collect();
-            top_senders_vec.sort_by(|a, b| b.1.cmp(&a.1));
+            top_senders_vec.sort_by_key(|sender| std::cmp::Reverse(sender.1));
             let top_senders: Vec<Value> = top_senders_vec
                 .into_iter()
                 .take(5)
