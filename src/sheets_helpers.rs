@@ -21,12 +21,36 @@ pub fn map_sheets_err(err: GoogleApiError, spreadsheet_id: &str, action: &str) -
     ToolError::user(format!("Failed to {action}: {}", err.message))
 }
 
-pub fn col_letters_to_index(col: &str) -> i64 {
-    let mut index = 0i64;
-    for ch in col.to_ascii_uppercase().bytes() {
-        index = index * 26 + ((ch - b'A' + 1) as i64);
+/// Zero-based index of a column given its letters. Sheets stops at column `ZZZ`.
+pub fn col_letters_to_index(col: &str) -> ToolResult<i64> {
+    if !(1..=3).contains(&col.len()) || !col.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(ToolError::user(format!(
+            "Invalid column: \"{col}\". Expected letters from \"A\" to \"ZZZ\"."
+        )));
     }
-    index - 1
+    let number = col
+        .bytes()
+        .fold(0, |n, b| n * 26 + i64::from(b.to_ascii_uppercase() - b'A') + 1);
+    Ok(number - 1)
+}
+
+/// Zero-based `[start, end)` indices of a column (`"A"`) or column range (`"A:C"`).
+pub fn parse_columns(columns: &str) -> ToolResult<(i64, i64)> {
+    let (first, last) = columns.split_once(':').unwrap_or((columns, columns));
+    Ok((
+        col_letters_to_index(first.trim())?,
+        col_letters_to_index(last.trim())? + 1,
+    ))
+}
+
+/// Parses a 1-based row number. The Sheets API takes 32-bit indices.
+fn parse_row_number(row: &str) -> ToolResult<i64> {
+    match row.parse::<i32>() {
+        Ok(n) if n >= 1 => Ok(i64::from(n)),
+        _ => Err(ToolError::user(format!(
+            "Invalid row number: {row}. Rows start at 1."
+        ))),
+    }
 }
 
 pub fn a1_to_row_col(a1: &str) -> ToolResult<(i64, i64)> {
@@ -37,11 +61,8 @@ pub fn a1_to_row_col(a1: &str) -> ToolResult<(i64, i64)> {
             "Invalid A1 notation: {a1}. Expected format like \"A1\" or \"B2\""
         ))
     })?;
-    let col = col_letters_to_index(&caps[1]);
-    let row: i64 = caps[2]
-        .parse::<i64>()
-        .map_err(|_| ToolError::user(format!("Invalid row in A1 notation: {a1}")))?
-        - 1;
+    let col = col_letters_to_index(&caps[1])?;
+    let row = parse_row_number(&caps[2])? - 1;
     Ok((row, col))
 }
 
@@ -92,10 +113,11 @@ pub fn parse_a1_to_grid_range(a1_range: &str, sheet_id: i64) -> ToolResult<Value
 
     let row_re = ROW_RE.get_or_init(|| regex::Regex::new(r"^(\d+)(?::(\d+))?$").unwrap());
     if let Some(caps) = row_re.captures(a1_range) {
-        let start_row: i64 = caps[1].parse::<i64>().unwrap() - 1;
+        let start_row: i64 = parse_row_number(&caps[1])? - 1;
         let end_row: i64 = caps
             .get(2)
-            .map(|m| m.as_str().parse::<i64>().unwrap())
+            .map(|m| parse_row_number(m.as_str()))
+            .transpose()?
             .unwrap_or(start_row + 1);
         return Ok(json!({
             "sheetId": sheet_id,
@@ -108,11 +130,12 @@ pub fn parse_a1_to_grid_range(a1_range: &str, sheet_id: i64) -> ToolResult<Value
     if !a1_range.chars().any(|c| c.is_ascii_digit())
         && let Some(caps) = col_re.captures(a1_range)
     {
-        let start_col = col_letters_to_index(&caps[1]);
+        let start_col = col_letters_to_index(&caps[1])?;
         let end_col = caps
             .get(2)
-            .map(|m| col_letters_to_index(m.as_str()) + 1)
-            .unwrap_or(start_col + 1);
+            .map(|m| col_letters_to_index(m.as_str()))
+            .transpose()?
+            .map_or(start_col + 1, |last| last + 1);
         return Ok(json!({
             "sheetId": sheet_id,
             "startColumnIndex": start_col,
@@ -129,15 +152,17 @@ pub fn parse_a1_to_grid_range(a1_range: &str, sheet_id: i64) -> ToolResult<Value
         ))
     })?;
 
-    let start_col = col_letters_to_index(&caps[1]);
-    let start_row: i64 = caps[2].parse::<i64>().unwrap() - 1;
+    let start_col = col_letters_to_index(&caps[1])?;
+    let start_row: i64 = parse_row_number(&caps[2])? - 1;
     let end_col = caps
         .get(3)
-        .map(|m| col_letters_to_index(m.as_str()) + 1)
-        .unwrap_or(start_col + 1);
+        .map(|m| col_letters_to_index(m.as_str()))
+        .transpose()?
+        .map_or(start_col + 1, |last| last + 1);
     let end_row: i64 = caps
         .get(4)
-        .map(|m| m.as_str().parse::<i64>().unwrap())
+        .map(|m| parse_row_number(m.as_str()))
+        .transpose()?
         .unwrap_or(start_row + 1);
 
     Ok(json!({
@@ -483,15 +508,8 @@ pub async fn set_column_widths(
     let requests: Vec<Value> = column_widths
         .iter()
         .map(|(col, width)| {
-            let (start_index, end_index) = if let Some(idx) = col.find(':') {
-                let s = col_letters_to_index(col[..idx].trim());
-                let e = col_letters_to_index(col[idx + 1..].trim()) + 1;
-                (s, e)
-            } else {
-                let s = col_letters_to_index(col.trim());
-                (s, s + 1)
-            };
-            json!({
+            let (start_index, end_index) = parse_columns(col)?;
+            Ok(json!({
                 "updateDimensionProperties": {
                     "range": {
                         "sheetId": sheet_id,
@@ -502,9 +520,9 @@ pub async fn set_column_widths(
                     "properties": { "pixelSize": width },
                     "fields": "pixelSize"
                 }
-            })
+            }))
         })
-        .collect();
+        .collect::<ToolResult<_>>()?;
 
     sheets
         .batch_update(spreadsheet_id, &requests)
@@ -779,5 +797,19 @@ mod tests {
         assert_eq!(whole_col["startColumnIndex"], 0);
         assert_eq!(whole_col["endColumnIndex"], 3);
         assert!(whole_col.get("startRowIndex").is_none());
+    }
+
+    #[test]
+    fn invalid_columns_and_rows_are_errors() {
+        assert_eq!(col_letters_to_index("zzz").unwrap(), 18_277);
+        assert_eq!(parse_columns("B").unwrap(), (1, 2));
+        assert_eq!(parse_columns("A : C").unwrap(), (0, 3));
+        for bad in ["", "1", "A1", "é", "A B", "AAAA", "A:", ":A", "A:B:C"] {
+            assert!(parse_columns(bad).is_err(), "{bad:?}");
+        }
+        for bad in ["A0", "0", "0:1", "A1:B0", "A99999999999999999999", "1:99999999999999999999", "AAAA1", "AAAA"] {
+            assert!(parse_a1_to_grid_range(bad, 0).is_err(), "{bad:?}");
+        }
+        assert!(a1_to_row_col("A0").is_err());
     }
 }

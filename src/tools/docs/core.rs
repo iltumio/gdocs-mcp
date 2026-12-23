@@ -919,7 +919,7 @@ fn register_find_element(registry: &mut ToolRegistry) {
         }),
         |args: Value, ctx: ToolContext| async move {
             let doc_id = req_str(&args, "documentId")?.to_string();
-            let text_query = args.get("textQuery").and_then(|v| v.as_str());
+            let text_query = args.get("textQuery").and_then(|v| v.as_str()).filter(|q| !q.is_empty());
             let element_type = args.get("elementType").and_then(|v| v.as_str());
 
             let found = find_elements(&ctx.google().docs(), &doc_id, text_query, element_type).await?;

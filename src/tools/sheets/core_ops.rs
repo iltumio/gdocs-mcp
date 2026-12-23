@@ -1168,6 +1168,10 @@ fn register_insert_rows(registry: &mut ToolRegistry) {
             if count < 1 {
                 return Err(ToolError::user("count must be at least 1."));
             }
+            // The Sheets API takes 32-bit indices.
+            if args.start_row.saturating_add(count) > i64::from(i32::MAX) {
+                return Err(ToolError::user("startRow and count are too large."));
+            }
             if args.start_row == 1 && args.inherit_from_before == Some(true) {
                 return Err(ToolError::user(
                     "inheritFromBefore cannot be true when startRow is 1 (there is no row above).",

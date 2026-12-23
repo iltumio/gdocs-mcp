@@ -63,6 +63,10 @@ pub fn build_insert_table_with_data_requests(
             "Table data must contain at least one non-empty row with at least one cell.",
         ));
     }
+    // The Docs API takes 32-bit indices.
+    if index > i64::from(i32::MAX) {
+        return Err(ToolError::user(format!("index is too large: {index}")));
+    }
 
     let mut insert_reqs = Vec::new();
     let mut format_reqs = Vec::new();

@@ -414,7 +414,7 @@ fn parse_a1_range_bounds(range: &str) -> A1RangeBounds {
             let upper = s.to_ascii_uppercase();
             let mut c: i64 = 0;
             for b in upper.bytes() {
-                c = c * 26 + ((b - b'A' + 1) as i64);
+                c = c.saturating_mul(26).saturating_add((b - b'A' + 1) as i64);
             }
             return (None, Some(c - 1));
         }

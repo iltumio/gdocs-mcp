@@ -259,16 +259,9 @@ fn register_auto_resize_columns(registry: &mut ToolRegistry) {
             if let Some(ref cols) = args.columns
                 && !cols.is_empty()
             {
-                if let Some(colon_idx) = cols.find(':') {
-                    let start = sheets_helpers::col_letters_to_index(cols[..colon_idx].trim());
-                    let end = sheets_helpers::col_letters_to_index(cols[colon_idx + 1..].trim()) + 1;
-                    dimension_range["startIndex"] = json!(start);
-                    dimension_range["endIndex"] = json!(end);
-                } else {
-                    let idx = sheets_helpers::col_letters_to_index(cols.trim());
-                    dimension_range["startIndex"] = json!(idx);
-                    dimension_range["endIndex"] = json!(idx + 1);
-                }
+                let (start, end) = sheets_helpers::parse_columns(cols)?;
+                dimension_range["startIndex"] = json!(start);
+                dimension_range["endIndex"] = json!(end);
             }
 
             sheets
@@ -555,6 +548,9 @@ fn register_group_rows(registry: &mut ToolRegistry) {
             let args: GroupRowsArgs = parse_args(args)?;
             if args.groups.is_empty() {
                 return Err(ToolError::user("groups must contain at least one range."));
+            }
+            if args.groups.iter().any(|g| g.start_row_index < 1) {
+                return Err(ToolError::user("startRowIndex must be at least 1."));
             }
 
             let sheets = ctx.google.sheets();

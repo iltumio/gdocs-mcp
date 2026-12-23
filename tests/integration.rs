@@ -785,3 +785,85 @@ async fn insert_image_never_reads_server_files_in_remote_mode() {
     assert!(text.contains("not available"), "{text}");
     assert!(log.lock().unwrap().is_empty(), "{log:?}");
 }
+
+#[tokio::test]
+async fn a_crashing_tool_still_gets_a_reply() {
+    let mut registry = ToolRegistry::new();
+    registry.add("boom", "", json!({}), |_, _| async {
+        tokio::task::yield_now().await;
+        panic!("bug")
+    });
+    let (endpoints, _) = image_api("").await;
+    let ctx = ToolContext {
+        google: GoogleClients::new(
+            reqwest::Client::new(),
+            Arc::new(AuthProvider::Static(StaticTokenProvider::new("test-token"))),
+        )
+        .with_endpoints(endpoints),
+        is_remote: false,
+        base_url: None,
+        download_proxy: Arc::new(DownloadProxy::new()),
+    };
+    let request = JsonRpcRequest {
+        jsonrpc: Some("2.0".into()),
+        id: Some(json!(7)),
+        method: "tools/call".into(),
+        params: json!({ "name": "boom" }),
+    };
+    let reply = handle_rpc_request(&registry, Some(ctx), request)
+        .await
+        .unwrap();
+    assert_eq!(reply.id, 7);
+    assert_eq!(reply.result.unwrap()["isError"], true);
+}
+
+#[tokio::test]
+async fn out_of_range_arguments_are_clear_errors() {
+    let sheet = "s";
+    for (tool, args, expected) in [
+        (
+            "setColumnWidths",
+            json!({ "spreadsheetId": sheet, "columnWidths": [{ "column": "1", "width": 50 }] }),
+            "Invalid column",
+        ),
+        (
+            "autoResizeColumns",
+            json!({ "spreadsheetId": sheet, "columns": "A:1" }),
+            "Invalid column",
+        ),
+        (
+            "protectRange",
+            json!({ "spreadsheetId": sheet, "range": "A99999999999999999999" }),
+            "Invalid row",
+        ),
+        (
+            "insertRows",
+            json!({ "spreadsheetId": sheet, "startRow": 1, "count": i64::MAX }),
+            "too large",
+        ),
+        (
+            "groupRows",
+            json!({ "spreadsheetId": sheet, "groups": [{ "startRowIndex": i64::MIN, "endRowIndex": 2 }] }),
+            "at least 1",
+        ),
+        (
+            "insertTableWithData",
+            json!({ "documentId": "d", "index": i64::MAX, "data": [["a"]] }),
+            "too large",
+        ),
+        ("findElement", json!({ "documentId": "d", "textQuery": "" }), "textQuery"),
+    ] {
+        let app = Router::new().fallback(|| async {
+            Json(json!({ "sheets": [{ "properties": { "sheetId": 0, "title": "S" } }] }))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (mut endpoints, _) = image_api("").await;
+        endpoints.sheets = base;
+        let res = call_tool(endpoints, tool, args).await;
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert_eq!(res["isError"], true, "{tool}: {text}");
+        assert!(text.contains(expected), "{tool}: {text}");
+    }
+}

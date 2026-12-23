@@ -6,9 +6,11 @@ pub mod stdio;
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -287,7 +289,16 @@ pub async fn handle_rpc_request(
                 ));
             };
 
-            match (tool.handler)(arguments, tool_ctx).await {
+            // A bug in one tool must still produce a reply: on stdio the client
+            // would otherwise wait for it forever.
+            let call = AssertUnwindSafe(async { (tool.handler)(arguments, tool_ctx).await });
+            let outcome = call.catch_unwind().await.unwrap_or_else(|_| {
+                Err(ToolError::internal(format!(
+                    "Internal error: {tool_name} crashed. If it makes changes, some may have been applied: check before retrying."
+                )))
+            });
+
+            match outcome {
                 Ok(text) => Some(JsonRpcResponse::ok(
                     id,
                     json!({
